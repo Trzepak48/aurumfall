@@ -1361,7 +1361,7 @@ Konta założone przed tą zmianą pokażą hasło po pierwszym zalogowaniu.</p>
 </div>
 <div id="msg"></div>
 <table>
-  <thead><tr><th>Konto</th><th>Hasło</th><th>Postęp</th><th>Odznaki</th><th>Utworzone</th><th>Ostatnio</th><th>Zapis</th><th>Wersja</th><th>Akcje</th></tr></thead>
+  <thead><tr><th>Konto</th><th>Hasło</th><th>Postęp</th><th>Odznaki</th><th>Utworzone</th><th>Ostatnio</th><th>Akcje</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <pre id="view" hidden></pre>
@@ -1413,9 +1413,7 @@ async function load() {
         user.rebirths + " rebirthów</span></td>" +
       "<td class='badgecell'></td>" +
       "<td>" + stamp(user.created) + "</td>" +
-      "<td>" + stamp(user.last_seen) + "</td>" +
-      "<td>" + (user.size ? user.size + " B" : "brak") + "</td>" +
-      "<td>" + (user.rev || "—") + "</td>";
+      "<td>" + stamp(user.last_seen) + "</td>";
     var cell = tr.querySelector(".badgecell");
     (data.badges || ["owner", "og", "beta"]).forEach(function (badge) {
       var button = document.createElement("button");
