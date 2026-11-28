@@ -180,7 +180,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.3"
+GAME_VERSION = "2.3.4"
 BUILD_DATE = "2026-11-28"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2376,6 +2376,31 @@ def fetch_update_info(feed: str, timeout: float = 8.0) -> dict:
     if not data.get("version") or not data.get("url"):
         raise ValueError("version.json bez pol 'version' i 'url'")
     return data
+
+
+def pick_update_info(feeds: list[str]) -> tuple[dict, str, str]:
+    """Pyta kolejne adresy version.json i zwraca (info, błąd, użyty adres).
+
+    Bierze pierwszy adres, który podaje wersję nowszą od tej w grze; gdy żaden nie
+    jest nowszy, zostaje najwyższa znaleziona. Dzięki temu stary adres zapisany
+    w ustawieniach albo pliku update_url.txt nie ukryje nowszego wydania.
+    """
+    best: tuple[tuple[int, ...], dict, str] | None = None
+    error = ""
+    for url in dict.fromkeys(feeds):
+        try:
+            info = fetch_update_info(url)
+        except Exception as exc:  # sieć, DNS, zły JSON, brak pliku w wydaniu
+            error = f"{type(exc).__name__}: {exc}"
+            continue
+        remote = parse_version(str(info.get("version", "")))
+        if best is None or remote > best[0]:
+            best = (remote, info, url)
+        if remote > parse_version(GAME_VERSION):
+            break
+    if best is None:
+        return {}, error or "brak odpowiedzi", feeds[0] if feeds else ""
+    return best[1], "", best[2]
 
 
 def clear_path(path: Path) -> None:
@@ -6471,18 +6496,17 @@ class ClickerApp:
         ).start()
 
     def _update_worker(self, feed: str, manual: bool) -> None:
-        try:
-            self._update_result = (fetch_update_info(feed), "", manual)
-        except Exception as exc:  # sieć, DNS, zły JSON - pokazujemy powód
-            self._update_result = ({}, f"{type(exc).__name__}: {exc}", manual)
+        """Pobiera version.json; gdy zapisany adres jest stary albo nie odpowiada, próbuje wbudowanego."""
+        info, error, used = pick_update_info([url for url in (feed, UPDATE_FEED) if url])
+        self._update_result = (info, error, manual, used)
 
     def _poll_updates(self) -> None:
         """Odbiera wyniki wątku - Tk ruszamy wyłącznie z głównego wątku."""
         if self._update_result is not None:
-            info, error, manual = self._update_result
+            info, error, manual, feed = self._update_result
             self._update_result = None
             self._update_busy = False
-            self._on_update_checked(info, error, manual)
+            self._on_update_checked(info, error, manual, feed)
         if self._update_progress:
             fraction, self._update_progress = self._update_progress, 0.0
             self._set_update_status(
@@ -6519,7 +6543,7 @@ class ClickerApp:
             self._update_ready = None
             self._apply_update(new_exe, info)
 
-    def _on_update_checked(self, info: dict, error: str, manual: bool) -> None:
+    def _on_update_checked(self, info: dict, error: str, manual: bool, feed: str = "") -> None:
         if error:
             self._set_update_status(
                 tr(f"Nie udało się sprawdzić: {error}", f"Check failed: {error}"), DANGER
@@ -6530,7 +6554,13 @@ class ClickerApp:
         remote = str(info.get("version", ""))
         remote_channel = str(info.get("channel") or "stable").strip().lower()
         local_channel = wanted_channel(self.state.settings)
-        if remote_channel != local_channel:
+        # Stary adres zapisany w ustawieniach (albo plik update_url.txt z poprzedniego
+        # wydania) mógł wskazywać na wydanie, które już nie jest najnowsze. Gdy wynik
+        # przyszedł z wbudowanego adresu, zapisujemy go, żeby kolejne sprawdzenia były trafne.
+        if feed and feed == UPDATE_FEED and str(self.state.settings.get("update_feed") or "") != UPDATE_FEED:
+            self.state.settings["update_feed"] = UPDATE_FEED
+            save_state(self.state)
+        if remote_channel != local_channel and not is_newer(remote):
             self._set_update_status(
                 tr(
                     f"Masz najnowszą wersję w kanale {local_channel} ({GAME_VERSION}).",
