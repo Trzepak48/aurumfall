@@ -49,6 +49,8 @@ const PBKDF2_ITERATIONS = 100_000;
 const LOCK_AFTER = 8;
 const LOCK_SECONDS = 300;
 const TOKEN_TTL = 60 * 60 * 24 * 400;
+// Krótszy klucz admina traktujemy jak brak klucza - panel zostaje zamknięty.
+const ADMIN_MIN_KEY_LENGTH = 16;
 
 let schemaReady = false;
 
@@ -71,6 +73,13 @@ function html(body) {
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
+      // panel nie może być wstawiony w obcą stronę ani zaindeksowany
+      "x-frame-options": "DENY",
+      "x-robots-tag": "noindex, nofollow",
+      "content-security-policy":
+        "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
+        "connect-src 'self'; img-src 'self' data:; form-action 'none'; " +
+        "base-uri 'none'; frame-ancestors 'none'",
     },
   });
 }
@@ -1150,7 +1159,7 @@ async function handleProfile(request, env) {
 
 async function handleAdmin(request, env, route) {
   const expected = String(env.ADMIN_KEY || "");
-  if (!expected) return json({ error: "admin_off" }, 503);
+  if (expected.length < ADMIN_MIN_KEY_LENGTH) return json({ error: "admin_off" }, 503);
   const given = request.headers.get("x-admin-key") || "";
   if (!sameText(given, expected)) return json({ error: "admin_key" }, 401);
 

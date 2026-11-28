@@ -9,6 +9,18 @@ __pycache__/
 .freebuff/
 .cloud-attachments/
 
+# Sekrety — nigdy do repo (klucz admina serwera kont, zmienne środowiskowe)
+admin_key.txt
+.env
+.env.*
+.dev.vars
+*.key
+*.pem
+*.pfx
+*.p12
+*secret*
+*credentials*
+
 # Zapis postępu gracza — nie idzie do repo (zawiera token sesji konta)
 aurumfall_save.json
 aurumfall_save.backup-*.json
