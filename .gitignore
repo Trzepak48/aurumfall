@@ -1,0 +1,15 @@
+# Buildy i artefakty PyInstallera
+build/
+dist/
+*.spec
+
+# Zasoby lokalne / narzędziowe
+__pycache__/
+*.pyc
+.freebuff/
+.cloud-attachments/
+
+# Zapis postępu gracza — nie idzie do repo
+aurumfall_save.json
+klikacz_save.json
+klikacz_save.old.json
