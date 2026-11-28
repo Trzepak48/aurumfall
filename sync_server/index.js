@@ -243,11 +243,22 @@ async function verifyPassword(stored, password) {
 
 // --- sejf na hasła dla panelu admina ---
 
-async function vaultKey(env) {
-  const admin = String(env.ADMIN_KEY || "");
-  if (!admin) return null;
-  const digest = await crypto.subtle.digest("SHA-256", enc("klikacz-vault:" + admin));
+async function vaultKeyFrom(passphrase) {
+  if (!passphrase) return null;
+  const digest = await crypto.subtle.digest("SHA-256", enc("klikacz-vault:" + passphrase));
   return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function vaultKey(env) {
+  return vaultKeyFrom(String(env.ADMIN_KEY || ""));
+}
+
+// Klucz sprzed ostatniej wymiany: odszyfrowuje stare kopie hasel, ktore zaraz
+// zostana przepisane nowym kluczem. Pusta albo krotka wartosc wylacza te sciezke.
+async function previousVaultKey(env) {
+  const previous = String(env.ADMIN_KEY_PREVIOUS || "");
+  if (previous.length < ADMIN_MIN_KEY_LENGTH) return null;
+  return vaultKeyFrom(previous);
 }
 
 async function sealPassword(env, password) {
@@ -261,12 +272,9 @@ async function sealPassword(env, password) {
   return "aesgcm$" + b64(joined);
 }
 
-async function openPassword(env, sealed) {
-  const text = String(sealed || "");
-  if (!text.startsWith("aesgcm$")) return "";
+async function decryptPassword(key, text) {
+  if (!key) return "";
   try {
-    const key = await vaultKey(env);
-    if (!key) return "";
     const bytes = unb64(text.slice(7));
     const plain = await crypto.subtle.decrypt(
       { name: "AES-GCM", iv: bytes.slice(0, 12) },
@@ -275,9 +283,30 @@ async function openPassword(env, sealed) {
     );
     return new TextDecoder().decode(plain);
   } catch (error) {
-    // inny ADMIN_KEY albo uszkodzona kopia - panel pokaże brak
+    // inny klucz albo uszkodzona kopia
     return "";
   }
+}
+
+async function openPassword(env, sealed, userId) {
+  const text = String(sealed || "");
+  if (!text.startsWith("aesgcm$")) return "";
+  const current = await decryptPassword(await vaultKey(env), text);
+  if (current) return current;
+  const stale = await decryptPassword(await previousVaultKey(env), text);
+  if (!stale) return "";
+  // kopia z czasów starego klucza - od razu przepisujemy ją nowym, żeby po
+  // wyłączeniu starego klucza hasło nadal było widoczne
+  if (userId) {
+    try {
+      await env.DB.prepare("UPDATE users SET secret = ? WHERE id = ?")
+        .bind(await sealPassword(env, stale), userId)
+        .run();
+    } catch (error) {
+      // bez zapisu panel i tak pokaże hasło, a logowanie przepisze kopię
+    }
+  }
+  return stale;
 }
 
 function normalizeName(text) {
@@ -1165,7 +1194,7 @@ async function handleAdmin(request, env, route) {
 
   if (route === "users" && request.method === "GET") {
     const result = await env.DB.prepare(
-      `SELECT u.name, u.display, u.secret, u.created, u.last_seen, u.coins, u.rebirths,
+      `SELECT u.id, u.name, u.display, u.secret, u.created, u.last_seen, u.coins, u.rebirths,
               s.saved_at, s.rev, length(s.data) AS size
        FROM users u LEFT JOIN saves s ON s.user_id = u.id ORDER BY u.name`,
     ).all();
@@ -1183,7 +1212,7 @@ async function handleAdmin(request, env, route) {
         saved_at: row.saved_at,
         rev: row.rev,
         size: row.size,
-        password: await openPassword(env, row.secret),
+        password: await openPassword(env, row.secret, row.id),
         has_password: Boolean(row.secret),
       });
     }
@@ -1215,7 +1244,7 @@ async function handleAdmin(request, env, route) {
     const name = normalizeName(new URL(request.url).searchParams.get("name") || "");
     if (!name) return json({ error: "bad_name" }, 400);
     const row = await env.DB.prepare(
-      `SELECT u.display, u.secret, u.created, u.last_seen, s.data, s.saved_at, s.rev
+      `SELECT u.id, u.display, u.secret, u.created, u.last_seen, s.data, s.saved_at, s.rev
        FROM users u LEFT JOIN saves s ON s.user_id = u.id WHERE u.name = ?`,
     )
       .bind(name)
@@ -1230,7 +1259,7 @@ async function handleAdmin(request, env, route) {
     return json({
       user: {
         name: row.display,
-        password: await openPassword(env, row.secret),
+        password: await openPassword(env, row.secret, row.id),
         created: row.created,
         last_seen: row.last_seen,
       },
@@ -1249,7 +1278,7 @@ async function handleAdmin(request, env, route) {
 
   if (route === "export" && request.method === "GET") {
     const result = await env.DB.prepare(
-      `SELECT u.name, u.display, u.secret, u.created, u.last_seen, s.data, s.saved_at, s.rev
+      `SELECT u.id, u.name, u.display, u.secret, u.created, u.last_seen, s.data, s.saved_at, s.rev
        FROM users u LEFT JOIN saves s ON s.user_id = u.id ORDER BY u.name`,
     ).all();
     const accounts = await Promise.all((result.results || []).map(async (row) => {
@@ -1262,7 +1291,7 @@ async function handleAdmin(request, env, route) {
       return {
         name: row.name,
         display: row.display,
-        password: await openPassword(env, row.secret),
+        password: await openPassword(env, row.secret, row.id),
         created: row.created,
         last_seen: row.last_seen,
         saved_at: row.saved_at || 0,
