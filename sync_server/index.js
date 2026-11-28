@@ -3,9 +3,9 @@
 // (AES-GCM, klucz z ADMIN_KEY) na potrzeby panelu admina, tokeny urzadzen i kopie zapisu.
 // W bazie nie ma hasla w czystej postaci - kopie da sie odczytac tylko z ADMIN_KEY.
 
-const SERVER_VERSION = 8;
+const SERVER_VERSION = 9;
 // odznaki, ktore mozna nadac z panelu admina
-const BADGES = ["owner", "og", "beta"];
+const BADGES = ["owner", "og", "partner", "beta"];
 const BOARD_CACHE_MS = 45_000;
 let boardCache = { key: "", at: 0, payload: null };
 const SAVE_LIMIT = 96 * 1024;
@@ -1399,7 +1399,7 @@ async function load() {
     msg.textContent = "Brak kont — jeszcze nikt się nie zarejestrował.";
     return;
   }
-  var labels = { owner: "Owner", og: "OG", beta: "Beta Tester" };
+  var labels = { owner: "Owner", og: "OG", partner: "Partner", beta: "Beta Tester" };
   data.users.forEach(function (user) {
     var tr = document.createElement("tr");
     tr.innerHTML =

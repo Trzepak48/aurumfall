@@ -2148,9 +2148,10 @@ def account_error_text(code: str) -> str:
 BADGES: dict[str, tuple[str, str, str, str, str]] = {
     "owner": ("Owner", "★", "#3a2c0d", "#ffe6a6", "#f0b429"),
     "og": ("OG", "◆", "#2b1c40", "#e6d4ff", "#a473ff"),
+    "partner": ("Partner", "✦", "#0e2c26", "#c9ffe9", "#3ecf8e"),
     "beta": ("Beta Tester", "β", "#0f2b3c", "#c8f0ff", "#37b6e6"),
 }
-BADGE_ORDER = ("owner", "og", "beta")
+BADGE_ORDER = ("owner", "og", "partner", "beta")
 
 
 class AccountError(Exception):
@@ -2899,7 +2900,7 @@ class GoldSlider(tk.Canvas):
 
 
 class BadgePill(tk.Frame):
-    """Kolorowa plakietka odznaki (Owner / OG / Beta Tester)."""
+    """Kolorowa plakietka odznaki (Owner / OG / Partner / Beta Tester)."""
 
     def __init__(self, parent: tk.Misc, badge_id: str, bg: str = PANEL, compact: bool = False) -> None:
         super().__init__(parent, bg=bg)
