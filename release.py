@@ -131,7 +131,10 @@ def main() -> None:
         print("  Wtedy kanał stable (releases/latest) go nie zobaczy, a beta tak:")
         print("  https://github.com/Trzepak48/aurumfall/releases/download/beta/version.json")
     elif feed:
-        print(f"\nWrzuć na GitHub Release (tag v{version}): {EXE_NAME} i {FEED_NAME}")
+        print(
+            f"\nWrzuć na GitHub Release (tag v{version}): {ZIP_NAME} (to pobierają gracze), "
+            f"{EXE_NAME} i {FEED_NAME} (tylko dla auto-aktualizacji)"
+        )
         print(f"Adres aktualizacji: {feed}")
     else:
         print("\nPo utworzeniu wydania uruchom ponownie z --url, żeby wpisać adres.")
