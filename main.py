@@ -180,7 +180,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.5.0"
+GAME_VERSION = "2.3.3"
 BUILD_DATE = "2026-11-28"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
