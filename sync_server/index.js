@@ -3,7 +3,7 @@
 // (AES-GCM, klucz z ADMIN_KEY) na potrzeby panelu admina, tokeny urzadzen i kopie zapisu.
 // W bazie nie ma hasla w czystej postaci - kopie da sie odczytac tylko z ADMIN_KEY.
 
-const SERVER_VERSION = 9;
+const SERVER_VERSION = 10;
 // odznaki, ktore mozna nadac z panelu admina
 const BADGES = ["owner", "og", "partner", "beta"];
 const BOARD_CACHE_MS = 45_000;
@@ -152,6 +152,39 @@ async function ensureSchema(env) {
         coins REAL NOT NULL DEFAULT 0,
         created INTEGER NOT NULL,
         PRIMARY KEY (user_id, rev)
+      )`,
+    ),
+    // kody twórców: kod, opis, bonus w procentach i czas trwania w minutach
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS creator_codes (
+        code TEXT PRIMARY KEY,
+        note TEXT NOT NULL DEFAULT '',
+        discount INTEGER NOT NULL DEFAULT 10,
+        minutes REAL NOT NULL DEFAULT 10,
+        active INTEGER NOT NULL DEFAULT 1,
+        created INTEGER NOT NULL
+      )`,
+    ),
+    // kto i kiedy użył kodu - panel admina pokazuje to na bieżąco
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS creator_uses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        code TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        display TEXT NOT NULL,
+        created INTEGER NOT NULL,
+        version TEXT NOT NULL DEFAULT '',
+        UNIQUE (code, user_id)
+      )`,
+    ),
+    // limit prób wpisywania kodów na IP - kod ma 3+ znaki, więc bez limitu
+    // dałoby się go zgadnąć brute force
+    env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS creator_limits (
+        key TEXT PRIMARY KEY,
+        count INTEGER NOT NULL,
+        reset INTEGER NOT NULL
       )`,
     ),
   ]);
@@ -1184,6 +1217,76 @@ async function handleProfile(request, env) {
   });
 }
 
+// --- kody twórców ---------------------------------------------------------
+// Kod od twórcy daje graczowi bonus w grze, a jego użycie trafia do panelu
+// admina. W przyszłości ten sam kod ma dawać -10% w sklepie, dlatego bonus
+// i zniżka siedzą w jednej kolumnie `discount`.
+const CODE_LIMIT = 8;
+const CODE_WINDOW_SECONDS = 600;
+const CODE_KEEP = 5000;
+
+function normalizeCreatorCode(text) {
+  // myślniki i spacje nie mają znaczenia: "aurum-2026" = "AURUM2026"
+  return String(text || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .slice(0, 24);
+}
+
+async function handleRedeemCode(request, env) {
+  const user = await authUser(request, env);
+  if (!user) return json({ error: "bad_token" }, 401);
+
+  const body = await readJson(request);
+  const code = normalizeCreatorCode(body.code);
+  if (code.length < 3) return json({ error: "code_invalid" }, 400);
+
+  const now = Math.floor(Date.now() / 1000);
+  const key = "code:" + reportClientKey(request);
+  const limit = await env.DB.prepare("SELECT count, reset FROM creator_limits WHERE key = ?")
+    .bind(key)
+    .first();
+  if (limit && Number(limit.reset) > now && Number(limit.count) >= CODE_LIMIT) {
+    const wait = Math.max(1, Number(limit.reset) - now);
+    const response = json({ error: "too_many", retry_after: wait }, 429);
+    response.headers.set("retry-after", String(wait));
+    return response;
+  }
+  await env.DB.prepare(
+    "INSERT INTO creator_limits (key, count, reset) VALUES (?, 1, ?) " +
+      "ON CONFLICT(key) DO UPDATE SET " +
+      "count = CASE WHEN creator_limits.reset <= ? THEN 1 ELSE creator_limits.count + 1 END, " +
+      "reset = CASE WHEN creator_limits.reset <= ? THEN ? ELSE creator_limits.reset END",
+  )
+    .bind(key, now + CODE_WINDOW_SECONDS, now, now, now + CODE_WINDOW_SECONDS)
+    .run();
+
+  const row = await env.DB.prepare(
+    "SELECT code, discount, minutes, active FROM creator_codes WHERE code = ?",
+  )
+    .bind(code)
+    .first();
+  if (!row) return json({ error: "code_invalid" }, 404);
+  if (!Number(row.active)) return json({ error: "code_invalid" }, 404);
+
+  const used = await env.DB.prepare("SELECT id FROM creator_uses WHERE code = ? AND user_id = ?")
+    .bind(code, user.id)
+    .first();
+  if (used) return json({ error: "code_used" }, 409);
+
+  const discount = Math.max(0, Math.min(50, Math.round(Number(row.discount) || 10)));
+  const minutes = Math.max(1, Math.min(7 * 24 * 60, Number(row.minutes) || 10));
+  await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO creator_uses (code, user_id, name, display, created, version) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(code, user.id, user.name, user.display, now, String(body.version || "").slice(0, 24)),
+    env.DB.prepare(
+      "DELETE FROM creator_uses WHERE id <= (SELECT id FROM creator_uses ORDER BY id DESC LIMIT 1 OFFSET ?)",
+    ).bind(CODE_KEEP),
+  ]);
+  return json({ ok: true, code: row.code, tap_percent: discount, shop_percent: discount, minutes });
+}
+
 // --- panel administratora ---
 
 async function handleAdmin(request, env, route) {
@@ -1269,6 +1372,58 @@ async function handleAdmin(request, env, route) {
     });
   }
 
+  if (route === "codes" && request.method === "GET") {
+    const codes = await env.DB.prepare(
+      `SELECT c.code, c.note, c.discount, c.minutes, c.active, c.created,
+              (SELECT COUNT(*) FROM creator_uses u WHERE u.code = c.code) AS uses
+       FROM creator_codes c ORDER BY c.created DESC, c.code`,
+    ).all();
+    const uses = await env.DB.prepare(
+      "SELECT id, code, name, display, created FROM creator_uses ORDER BY id DESC LIMIT 100",
+    ).all();
+    return json({ codes: codes.results || [], uses: uses.results || [] });
+  }
+
+  if (route === "codes" && request.method === "POST") {
+    const body = await readJson(request);
+    const action = String(body.action || "create");
+    const code = normalizeCreatorCode(body.code);
+    if (!code) return json({ error: "bad_code" }, 400);
+
+    if (action === "create") {
+      const note = String(body.note || "").trim().slice(0, 60);
+      const discount = Math.max(0, Math.min(50, Math.round(Number(body.discount) || 10)));
+      const minutes = Math.max(1, Math.min(7 * 24 * 60, Math.round(Number(body.minutes) || 10)));
+      await env.DB.prepare(
+        "INSERT INTO creator_codes (code, note, discount, minutes, active, created) " +
+          "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT(code) DO UPDATE SET " +
+          "note = excluded.note, discount = excluded.discount, " +
+          "minutes = excluded.minutes, active = 1",
+      )
+        .bind(code, note, discount, minutes, Math.floor(Date.now() / 1000))
+        .run();
+      return json({ ok: true, code });
+    }
+
+    if (action === "toggle") {
+      const active = body.active === true ? 1 : 0;
+      await env.DB.prepare("UPDATE creator_codes SET active = ? WHERE code = ?")
+        .bind(active, code)
+        .run();
+      return json({ ok: true, active: Boolean(active) });
+    }
+
+    if (action === "delete") {
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM creator_codes WHERE code = ?").bind(code),
+        env.DB.prepare("DELETE FROM creator_uses WHERE code = ?").bind(code),
+      ]);
+      return json({ ok: true });
+    }
+
+    return json({ error: "bad_action" }, 400);
+  }
+
   if (route === "reports" && request.method === "GET") {
     const result = await env.DB.prepare(
       "SELECT id, created, version, platform, message, actions FROM reports ORDER BY id DESC LIMIT 50",
@@ -1348,6 +1503,7 @@ pre{background:#111a2b;border:1px solid #1d2a45;padding:12px;border-radius:8px;o
 .badge{background:#16213a;border:1px solid #2a3b60;color:#8b96bb;padding:3px 8px;border-radius:20px;font-size:12px;margin:0 4px 4px 0;cursor:pointer}
 .badge.on{background:#3b2f12;border-color:#b08a2a;color:#ffe08a;font-weight:600}
 .progress{font-size:12px;color:#c7d1ee;line-height:1.5}
+h2{font-size:16px;margin:24px 0 6px;color:#ffe08a}
 </style></head>
 <body>
 <h1>Konta Aurumfall</h1>
@@ -1358,12 +1514,35 @@ Konta założone przed tą zmianą pokażą hasło po pierwszym zalogowaniu.</p>
   <button id="load">Pokaż konta</button>
   <button id="export">Pobierz wszystko (JSON)</button>
   <button id="reports">Raporty błędów</button>
+  <button id="codesButton">Kody twórców</button>
 </div>
 <div id="msg"></div>
 <table>
   <thead><tr><th>Konto</th><th>Hasło</th><th>Postęp</th><th>Odznaki</th><th>Utworzone</th><th>Ostatnio</th><th>Akcje</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
+<section id="codes" hidden>
+  <h2>Kody twórców</h2>
+  <p class="hint">Każde użycie kodu w grze trafia na tę listę. Kod daje graczowi
+  +10% do kliknięć na pierwsze 10 minut (pola bonusu i czasu można zmienić),
+  a w przyszłości ten sam bonus ma dawać -10% w sklepie.</p>
+  <div class="row">
+    <input id="codeValue" placeholder="KOD (np. AURUM2026)" size="20" maxlength="24" autocomplete="off">
+    <input id="codeNote" placeholder="Opis (np. kanał YouTube)" size="26" maxlength="60" autocomplete="off">
+    <input id="codeBonus" type="number" value="10" min="0" max="50" style="width:74px" title="Bonus w procentach">
+    <input id="codeMinutes" type="number" value="10" min="1" max="10080" style="width:84px" title="Czas w minutach">
+    <button id="codeCreate">Dodaj kod</button>
+  </div>
+  <table>
+    <thead><tr><th>Kod</th><th>Opis</th><th>Użycia</th><th>Bonus</th><th>Utworzony</th><th>Akcje</th></tr></thead>
+    <tbody id="codeRows"></tbody>
+  </table>
+  <h2>Ostatnie użycia</h2>
+  <table>
+    <thead><tr><th>Konto</th><th>Kod</th><th>Kiedy</th></tr></thead>
+    <tbody id="codeUses"></tbody>
+  </table>
+</section>
 <pre id="view" hidden></pre>
 <script>
 var keyInput = document.getElementById("key");
@@ -1488,6 +1667,102 @@ async function exportAll() {
   URL.revokeObjectURL(link.href);
 }
 
+async function loadCodes() {
+  var res = await fetch("/admin/api/codes", { headers: headers() });
+  var data = await res.json();
+  var rowsEl = document.getElementById("codeRows");
+  var usesEl = document.getElementById("codeUses");
+  rowsEl.innerHTML = "";
+  usesEl.innerHTML = "";
+  if (!res.ok) { msg.textContent = "Nie udało się pobrać kodów (klucz?)."; return; }
+  if (!data.codes.length) {
+    rowsEl.innerHTML = "<tr><td colspan='6' class='muted'>Brak kodów — dodaj pierwszy powyżej.</td></tr>";
+  }
+  data.codes.forEach(function (item) {
+    var tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><b>" + escapeHtml(item.code) + "</b>" +
+        (Number(item.active) ? "" : " <span class='muted'>(wyłączony)</span>") + "</td>" +
+      "<td>" + escapeHtml(item.note || "—") + "</td>" +
+      "<td>" + Number(item.uses || 0) + "</td>" +
+      "<td>+" + Number(item.discount || 0) + "% / " + Number(item.minutes || 0) + " min</td>" +
+      "<td>" + stamp(item.created) + "</td>";
+    var cell = document.createElement("td");
+    var toggle = document.createElement("button");
+    toggle.textContent = Number(item.active) ? "Wyłącz" : "Włącz";
+    toggle.onclick = function () { toggleCode(item.code, !Number(item.active)); };
+    var del = document.createElement("button");
+    del.textContent = "Usuń";
+    del.className = "danger";
+    del.onclick = function () { deleteCode(item.code); };
+    cell.appendChild(toggle);
+    cell.appendChild(del);
+    tr.appendChild(cell);
+    rowsEl.appendChild(tr);
+  });
+  if (!data.uses.length) {
+    usesEl.innerHTML = "<tr><td colspan='3' class='muted'>Nikt jeszcze nie użył żadnego kodu.</td></tr>";
+  }
+  data.uses.forEach(function (use) {
+    var tr = document.createElement("tr");
+    tr.innerHTML =
+      "<td><b>" + escapeHtml(use.display) + "</b> <span class='muted'>" + escapeHtml(use.name) + "</span></td>" +
+      "<td>" + escapeHtml(use.code) + "</td>" +
+      "<td>" + stamp(use.created) + "</td>";
+    usesEl.appendChild(tr);
+  });
+}
+
+async function createCode() {
+  var code = document.getElementById("codeValue").value.trim();
+  if (code.length < 3) { msg.textContent = "Kod musi mieć co najmniej 3 znaki."; return; }
+  var res = await fetch("/admin/api/codes", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({
+      action: "create",
+      code: code,
+      note: document.getElementById("codeNote").value,
+      discount: Number(document.getElementById("codeBonus").value),
+      minutes: Number(document.getElementById("codeMinutes").value),
+    }),
+  });
+  if (!res.ok) { msg.textContent = "Nie udało się dodać kodu."; return; }
+  msg.textContent = "";
+  document.getElementById("codeValue").value = "";
+  document.getElementById("codeNote").value = "";
+  loadCodes();
+}
+
+async function toggleCode(code, active) {
+  var res = await fetch("/admin/api/codes", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({ action: "toggle", code: code, active: active }),
+  });
+  if (!res.ok) { msg.textContent = "Nie udało się zmienić kodu."; return; }
+  loadCodes();
+}
+
+async function deleteCode(code) {
+  if (!confirm("Usunąć kod " + code + " razem z historią jego użyć?")) return;
+  var res = await fetch("/admin/api/codes", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({ action: "delete", code: code }),
+  });
+  if (!res.ok) { msg.textContent = "Nie udało się usunąć kodu."; return; }
+  loadCodes();
+}
+
+function showCodes() {
+  sessionStorage.setItem("adminKey", keyInput.value);
+  var section = document.getElementById("codes");
+  section.hidden = false;
+  loadCodes();
+  section.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
 async function showReports() {
   var res = await fetch("/admin/api/reports", { headers: headers() });
   var data = await res.json();
@@ -1496,6 +1771,8 @@ async function showReports() {
 }
 
 document.getElementById("reports").onclick = showReports;
+document.getElementById("codesButton").onclick = showCodes;
+document.getElementById("codeCreate").onclick = createCode;
 document.getElementById("load").onclick = load;
 document.getElementById("export").onclick = exportAll;
 keyInput.addEventListener("keydown", function (event) { if (event.key === "Enter") load(); });
@@ -1528,6 +1805,7 @@ export default {
       if (path === "/api/daily" && request.method === "POST") return await handleDaily(request, env);
       if (path === "/api/snapshots" && request.method === "GET") return await handleSnapshots(request, env);
       if (path === "/api/snapshots" && request.method === "POST") return await handleSnapshots(request, env);
+      if (path === "/api/code" && request.method === "POST") return await handleRedeemCode(request, env);
       if (path.startsWith("/admin/api/")) return await handleAdmin(request, env, path.slice("/admin/api/".length));
       return json({ error: "not_found" }, 404);
     } catch (error) {

@@ -140,6 +140,11 @@ PERK_WORLD_STEP = 0.08   # zniżka na światy
 # 30 kliknięć/s to najwyżej +60% tempa, a nie wielokrotność dochodu.
 CLICK_INCOME_SHARE = 0.02
 
+# Kod twórcy: +10% do kliknięć na pierwsze 10 minut. Zniżka -10% w sklepie
+# dojdzie później — serwer trzyma bonus i zniżkę pod jedną wartością.
+CREATOR_TAP_BONUS = 0.10
+CREATOR_BONUS_SECONDS = 600.0
+
 ACHIEVEMENT_BONUS = 0.02
 QUEST_BONUS = 0.01
 
@@ -180,8 +185,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.4"
-BUILD_DATE = "2026-11-28"
+GAME_VERSION = "2.3.5"
+BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -192,6 +197,8 @@ UPDATE_FEED = (
 UPDATE_FEED_BETA = (
     "https://github.com/Trzepak48/aurumfall/releases/download/beta/version.json"
 )
+# Strona wydania - ratunek, gdy pobranie w grze zawiedzie (antywirus, brak miejsca).
+DOWNLOAD_PAGE = "https://github.com/Trzepak48/aurumfall/releases/latest"
 
 # Serwer kont: rejestracja, logowanie i kopia zapisu. Kod serwera lezy w sync_server/.
 SYNC_URL = "https://klikacz-monet-konta-lp5gcm.freebuff.site"
@@ -199,6 +206,10 @@ SYNC_URL = "https://klikacz-monet-konta-lp5gcm.freebuff.site"
 DISCORD_URL = "https://discord.gg/j5yNeBjNDJ"
 DISCORD_BG = "#5865f2"
 DISCORD_BG_HOVER = "#4752c4"
+# TikTok gry - przycisk obok Discorda w naglowku okna.
+TIKTOK_URL = "https://www.tiktok.com/@aurumfall?is_from_webapp=1&sender_device=pc"
+TIKTOK_BG = "#111117"
+TIKTOK_BG_HOVER = "#2b2b38"
 
 # --- jezyk interfejsu -------------------------------------------------
 # Kazdy tekst widoczny dla gracza idzie przez tr(pl, en); LANG ustawia zapis.
@@ -1078,6 +1089,9 @@ class GameState:
     playtime: float = 0.0
     boost_until: float = 0.0
     boost_ready_at: float = 0.0
+    # kod twórcy: użyty kod i do kiedy trwa jego bonus do kliknięć
+    creator_code: str = ""
+    creator_until: float = 0.0
     last_seen: float = 0.0
     world_id: str = "earth"
     worlds: list[str] = field(default_factory=lambda: ["earth"])
@@ -1285,6 +1299,10 @@ class GameState:
         """Bonus ×3 ze złotej monety (krótki, niezależny od szału)."""
         return GOLDEN_MULTIPLIER if time.time() < self.golden_until else 1.0
 
+    def creator_bonus(self) -> float:
+        """Bonus z kodu twórcy — działa tylko na kliknięcia, nie na dochód."""
+        return 1.0 + CREATOR_TAP_BONUS if time.time() < self.creator_until else 1.0
+
     def click_value(self) -> float:
         return (
             (self.base_click() + self.base_income() * CLICK_INCOME_SHARE)
@@ -1292,6 +1310,7 @@ class GameState:
             * self.boost_multiplier()
             * self.golden_bonus()
             * self.event_multiplier()
+            * self.creator_bonus()
         )
 
     def income(self) -> float:
@@ -1853,7 +1872,7 @@ def parse_state(raw: object) -> GameState:
     if "run_earned" not in raw and "total_earned" in raw:
         state.run_earned = state.total_earned
 
-    for attr in ("boost_until", "boost_ready_at", "last_seen"):
+    for attr in ("boost_until", "boost_ready_at", "creator_until", "last_seen"):
         value = raw.get(attr)
         if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
             setattr(state, attr, float(value))
@@ -1878,6 +1897,10 @@ def parse_state(raw: object) -> GameState:
     golden_until = raw.get("golden_until")
     if isinstance(golden_until, (int, float)) and math.isfinite(golden_until) and golden_until >= 0:
         state.golden_until = float(golden_until)
+
+    creator_code = raw.get("creator_code")
+    if isinstance(creator_code, str):
+        state.creator_code = creator_code.strip()[:24]
 
     picks = raw.get("daily_picks")
     if isinstance(picks, list):
@@ -2009,6 +2032,8 @@ def state_to_dict(state: GameState) -> dict:
         "playtime": state.playtime,
         "boost_until": state.boost_until,
         "boost_ready_at": state.boost_ready_at,
+        "creator_code": state.creator_code,
+        "creator_until": state.creator_until,
         "last_seen": state.last_seen,
         "world_id": state.world_id,
         "worlds": state.worlds,
@@ -2109,6 +2134,14 @@ ACCOUNT_ERRORS: dict[str, tuple[str, str]] = {
     "too_many": (
         "Za dużo prób — odczekaj 5 minut i spróbuj ponownie.",
         "Too many attempts — wait 5 minutes and try again.",
+    ),
+    "code_invalid": (
+        "Ten kod twórcy jest nieprawidłowy albo został wyłączony.",
+        "That creator code is invalid or has been disabled.",
+    ),
+    "code_used": (
+        "Ten kod twórcy został już użyty na tym koncie.",
+        "This creator code was already used on this account.",
     ),
     "no_recovery": (
         "To konto nie ma kodu odzyskiwania. Zaloguj się i wygeneruj go w Ustawieniach.",
@@ -2321,6 +2354,11 @@ def account_snapshots(token: str, timeout: float = SYNC_TIMEOUT) -> dict:
 def account_restore(token: str, rev: int, timeout: float = SYNC_TIMEOUT) -> dict:
     """Przywraca zapis z migawki o numerze rev."""
     return account_request("/api/snapshots", {"rev": int(rev)}, token, timeout)
+
+
+def account_redeem_code(code: str, token: str, timeout: float = SYNC_TIMEOUT) -> dict:
+    """Sprawdza kod twórcy na serwerze; użycie kodu zapisuje się w panelu admina."""
+    return account_request("/api/code", {"code": code, "version": GAME_VERSION}, token, timeout)
 
 
 # ------------------------------------------------------- aktualizacje ---
@@ -3899,6 +3937,7 @@ class ClickerApp:
         self._banner_art: tk.PhotoImage | None = None
         self._logo_art: tk.PhotoImage | None = None
         self.discord_button: tk.Button | None = None
+        self.tiktok_button: tk.Button | None = None
         self._background_art: tk.PhotoImage | None = None
         self._bg_world: str | None = None
         self._shown_coins = self.state.coins
@@ -3924,6 +3963,10 @@ class ClickerApp:
         self.account_password_entry: tk.Entry | None = None
         self.account_dialog_error: tk.Label | None = None
         self.account_dialog_buttons: dict[str, tk.Button] = {}
+        self.creator_entry: tk.Entry | None = None
+        self.creator_button: tk.Button | None = None
+        self.creator_status: tk.Label | None = None
+        self._creator_text = ""
         self._recover_dialog: tk.Toplevel | None = None
         self.recover_name_entry: tk.Entry | None = None
         self.recover_code_entry: tk.Entry | None = None
@@ -4336,6 +4379,10 @@ class ClickerApp:
             self._on_recovery_failed(payload)
         elif kind == "events":
             self._on_events(payload)
+        elif kind == "creator":
+            self._on_creator_code(payload)
+        elif kind == "creator_error":
+            self._on_creator_failed(payload)
 
     def _on_pushed(self, result: dict) -> None:
         if not result.get("stored"):
@@ -4950,6 +4997,7 @@ class ClickerApp:
         self._create_stars(width)
         self._position_chip()
         self._place_discord_button()
+        self._place_tiktok_button()
         current = getattr(self, "_current_tab", None)
         if current is not None:
             self._move_underline(current)
@@ -5045,6 +5093,32 @@ class ClickerApp:
         )
         self.discord_button.bind(
             "<Leave>", lambda _event: self.discord_button.configure(bg=DISCORD_BG)
+        )
+
+        self.tiktok_button = tk.Button(
+            self.root,
+            text="TikTok",
+            image=load_image("tiktok.png"),
+            compound="left",
+            command=self._open_tiktok,
+            font=(FONT, 10, "bold"),
+            bg=TIKTOK_BG,
+            fg="#ffffff",
+            activebackground=TIKTOK_BG_HOVER,
+            activeforeground="#ffffff",
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            padx=10,
+            pady=3,
+            cursor="hand2",
+            takefocus=0,
+        )
+        self.tiktok_button.bind(
+            "<Enter>", lambda _event: self.tiktok_button.configure(bg=TIKTOK_BG_HOVER)
+        )
+        self.tiktok_button.bind(
+            "<Leave>", lambda _event: self.tiktok_button.configure(bg=TIKTOK_BG)
         )
 
     def _draw_footer(self) -> None:
@@ -5969,6 +6043,9 @@ class ClickerApp:
         row = self._settings_header(box, row, tr("Konto i synchronizacja", "Account and sync"))
         row = self._settings_account(box, row)
 
+        row = self._settings_header(box, row, tr("Kod twórcy", "Creator code"))
+        row = self._settings_creator(box, row)
+
         row = self._settings_header(box, row, tr("Aktualizacje", "Updates"))
         row = self._settings_toggle(
             box,
@@ -6355,6 +6432,186 @@ class ClickerApp:
         self._refresh_account_ui()
         return row + 1
 
+    # --- kod twórcy ---
+
+    def _creator_status_text(self) -> tuple[str, str]:
+        """Tekst i kolor pod polem kodu (odświeżane raz na tick)."""
+        left = self.state.creator_until - time.time()
+        percent = int(round(CREATOR_TAP_BONUS * 100))
+        if left > 0:
+            return (
+                tr(
+                    f"Bonus aktywny: +{percent}% do kliknięć — jeszcze {format_clock(left)} s.",
+                    f"Bonus active: +{percent}% on clicks — {format_clock(left)} s left.",
+                ),
+                GOLD_SOFT,
+            )
+        if self.state.creator_code:
+            return (
+                tr(
+                    f"Kod {self.state.creator_code} jest już użyty na tym koncie.",
+                    f"Code {self.state.creator_code} was already used on this account.",
+                ),
+                MUTED,
+            )
+        return (
+            tr(
+                "Każde konto może użyć kodu raz — bonus działa od razu po aktywacji.",
+                "Each account can use a code once — the bonus starts right after you activate it.",
+            ),
+            MUTED,
+        )
+
+    def _set_creator_note(self, text: str, color: str) -> None:
+        self._creator_text = text
+        label = getattr(self, "creator_status", None)
+        if label is not None and label.winfo_exists():
+            label.configure(text=text, fg=color)
+
+    def _refresh_creator_ui(self) -> None:
+        label = getattr(self, "creator_status", None)
+        if label is None or not label.winfo_exists():
+            return
+        text, color = self._creator_status_text()
+        self._creator_text = text
+        label.configure(text=text, fg=color)
+        button = getattr(self, "creator_button", None)
+        if button is not None and button.winfo_exists():
+            button.configure(state="disabled" if self._sync_busy else "normal")
+
+    def _tick_creator_bonus(self) -> None:
+        """Odlicza bonus w podpisie — bez przerysowywania całego panelu."""
+        label = getattr(self, "creator_status", None)
+        if label is None:
+            return
+        try:
+            if not label.winfo_exists():
+                return
+        except tk.TclError:
+            self.creator_status = None
+            return
+        text, color = self._creator_status_text()
+        if text == self._creator_text:
+            return
+        self._creator_text = text
+        label.configure(text=text, fg=color)
+
+    def _settings_creator(self, parent: tk.Misc, row: int) -> int:
+        """Pole na kod od twórcy — serwer sprawdza kod i zapisuje użycie."""
+        card = self._settings_card(parent, row)
+        card.grid_columnconfigure(0, weight=1)
+
+        percent = int(round(CREATOR_TAP_BONUS * 100))
+        minutes = int(CREATOR_BONUS_SECONDS // 60)
+        tk.Label(
+            card,
+            text=tr(
+                f"Kod od twórcy daje +{percent}% do kliknięć na {minutes} minut.",
+                f"A creator code gives +{percent}% on clicks for {minutes} minutes.",
+            ),
+            font=(FONT, 9),
+            fg=TEXT,
+            bg=PANEL,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 0))
+
+        bar = tk.Frame(card, bg=PANEL)
+        bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(6, 4))
+        bar.grid_columnconfigure(0, weight=1)
+        self.creator_entry = tk.Entry(
+            bar,
+            font=(FONT, 10),
+            fg=TEXT,
+            bg=CHIP_BG,
+            insertbackground=TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=LINE,
+        )
+        self.creator_entry.grid(row=0, column=0, sticky="ew", ipady=5)
+        self.creator_entry.bind("<Return>", lambda _event: self._redeem_creator_code())
+        self.creator_button = self._button(
+            bar, tr("Aktywuj", "Activate"), self._redeem_creator_code, fg=GOLD
+        )
+        self.creator_button.grid(row=0, column=1, padx=(8, 0))
+
+        self.creator_status = tk.Label(
+            card,
+            text="",
+            font=(FONT, 8),
+            fg=MUTED,
+            bg=PANEL,
+            anchor="w",
+            justify="left",
+            wraplength=460,
+        )
+        self.creator_status.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 10))
+        self._creator_text = ""
+        self._refresh_creator_ui()
+        return row + 1
+
+    def _redeem_creator_code(self) -> None:
+        token = str(self.state.account.get("token") or "")
+        if not token:
+            self._set_creator_note(
+                tr("Zaloguj się, żeby użyć kodu twórcy.", "Log in to use a creator code."),
+                GOLD_SOFT,
+            )
+            return
+        entry = getattr(self, "creator_entry", None)
+        code = "" if entry is None else entry.get().strip()
+        if len(code) < 3:
+            self._set_creator_note(tr("Kod jest za krótki.", "That code is too short."), DANGER)
+            return
+        if self._sync_busy:
+            self._set_creator_note(
+                tr("Poczekaj — trwa synchronizacja.", "Wait — a sync is already running."), INFO
+            )
+            return
+        self._sync_busy = True
+        button = getattr(self, "creator_button", None)
+        if button is not None and button.winfo_exists():
+            button.configure(state="disabled")
+        self._set_creator_note(tr("Sprawdzam kod…", "Checking the code…"), INFO)
+        threading.Thread(target=self._creator_worker, args=(token, code), daemon=True).start()
+
+    def _creator_worker(self, token: str, code: str) -> None:
+        try:
+            self._sync_result = ("creator", account_redeem_code(code, token))
+        except AccountError as exc:
+            self._sync_result = ("creator_error", exc)
+
+    def _on_creator_code(self, result: dict) -> None:
+        minutes = float(result.get("minutes") or 0.0)
+        if not math.isfinite(minutes) or minutes <= 0:
+            minutes = CREATOR_BONUS_SECONDS / 60.0
+        self.state.creator_code = str(result.get("code") or "")[:24]
+        self.state.creator_until = time.time() + minutes * 60.0
+        entry = getattr(self, "creator_entry", None)
+        if entry is not None and entry.winfo_exists():
+            entry.delete(0, "end")
+        self.audio.play("buy")
+        save_state(self.state)
+        self._refresh_creator_ui()
+        self._push_cloud()
+        percent = int(round(CREATOR_TAP_BONUS * 100))
+        self._toast(
+            tr(
+                f"Kod twórcy działa: +{percent}% do kliknięć na {int(minutes)} min",
+                f"Creator code active: +{percent}% on clicks for {int(minutes)} min",
+            )
+        )
+
+    def _on_creator_failed(self, error: AccountError) -> None:
+        self._set_creator_note(str(error) or tr("Nie udało się użyć kodu.", "The code failed."), DANGER)
+        self.audio.play("error")
+        button = getattr(self, "creator_button", None)
+        if button is not None and button.winfo_exists():
+            button.configure(state="normal")
+
     def _settings_info(self, parent: tk.Misc, row: int) -> int:
         card = self._settings_card(parent, row)
         tk.Label(
@@ -6544,6 +6801,19 @@ class ClickerApp:
             self._update_ready = None
             self._apply_update(new_exe, info)
 
+    def _clear_stale_update_override(self) -> None:
+        """Kasuje update_url.txt wskazujący na usunięte wydanie (404).
+
+        Stary plik zostawał w folderze gry i w starszych wersjach blokował
+        sprawdzanie aktualizacji, więc gracz nigdy nie zobaczył nowej wersji.
+        """
+        try:
+            override = APP_DIR / "update_url.txt"
+            if override.is_file():
+                override.unlink()
+        except OSError:
+            pass
+
     def _on_update_checked(self, info: dict, error: str, manual: bool, feed: str = "") -> None:
         if error:
             self._set_update_status(
@@ -6558,9 +6828,11 @@ class ClickerApp:
         # Stary adres zapisany w ustawieniach (albo plik update_url.txt z poprzedniego
         # wydania) mógł wskazywać na wydanie, które już nie jest najnowsze. Gdy wynik
         # przyszedł z wbudowanego adresu, zapisujemy go, żeby kolejne sprawdzenia były trafne.
-        if feed and feed == UPDATE_FEED and str(self.state.settings.get("update_feed") or "") != UPDATE_FEED:
-            self.state.settings["update_feed"] = UPDATE_FEED
-            save_state(self.state)
+        if feed == UPDATE_FEED:
+            if str(self.state.settings.get("update_feed") or "") != UPDATE_FEED:
+                self.state.settings["update_feed"] = UPDATE_FEED
+                save_state(self.state)
+            self._clear_stale_update_override()
         if remote_channel != local_channel and not is_newer(remote):
             self._set_update_status(
                 tr(
@@ -6624,6 +6896,7 @@ class ClickerApp:
             accent=GOLD_SOFT,
             buttons=[
                 (tr("Zaktualizuj teraz", "Update now"), True, lambda: self._install_update(info)),
+                (tr("Pobierz ręcznie", "Download manually"), False, self._open_download_page),
                 (tr("Później", "Later"), False, self._close_modal),
             ],
         )
@@ -7515,27 +7788,54 @@ class ClickerApp:
         left, top, right, bottom = box
         self.backdrop.coords(self._chip_bg, left - 14, top - 8, right + 14, bottom + 8)
         self._place_discord_button()
+        self._place_tiktok_button()
+
+    def _chip_right_edge(self) -> float:
+        box = self.backdrop.bbox(self._chip_text)
+        return box[0] - 18 if box else max(160, self.root.winfo_width() - 200)
 
     def _place_discord_button(self) -> None:
         """Przycisk Discord stoi w naglowku, po lewej stronie plakietki z mnoznikiem."""
         button = self.discord_button
         if button is None:
             return
-        box = self.backdrop.bbox(self._chip_text)
-        right = box[0] - 18 if box else max(160, self.root.winfo_width() - 200)
+        button.place(x=max(150, self._chip_right_edge()), y=48, anchor="e")
+
+    def _place_tiktok_button(self) -> None:
+        """Przycisk TikTok stoi obok Discorda, po jego lewej stronie."""
+        button = self.tiktok_button
+        if button is None:
+            return
+        right = self._chip_right_edge()
+        discord = self.discord_button
+        if discord is not None:
+            right -= max(discord.winfo_reqwidth(), 90) + 8
         button.place(x=max(150, right), y=48, anchor="e")
 
-    def _open_discord(self) -> None:
-        """Otwiera serwer Discord gry w domyslnej przegladarce."""
+    def _open_url(self, url: str) -> None:
+        """Otwiera adres w domyslnej przegladarce (fallback: systemowy startfile)."""
         try:
-            if webbrowser.open(DISCORD_URL, new=2):
+            if webbrowser.open(url, new=2):
                 return
         except Exception:
             pass
         try:
-            os.startfile(DISCORD_URL)  # type: ignore[attr-defined]
+            os.startfile(url)  # type: ignore[attr-defined]
         except Exception:
             pass
+
+    def _open_discord(self) -> None:
+        """Otwiera serwer Discord gry w domyslnej przegladarce."""
+        self._open_url(DISCORD_URL)
+
+    def _open_tiktok(self) -> None:
+        """Otwiera profil TikTok gry w domyslnej przegladarce."""
+        self._open_url(TIKTOK_URL)
+
+    def _open_download_page(self) -> None:
+        """Otwiera stronę wydania, gdy automatyczne pobranie nie działa."""
+        self._close_modal()
+        self._open_url(DOWNLOAD_PAGE)
 
     # --- raporty błędów ---
 
@@ -7749,6 +8049,7 @@ class ClickerApp:
             frame.grid()
 
     def _refresh_buttons(self, now: float) -> None:
+        self._tick_creator_bonus()
         if self.state.boost_active():
             set_text(
                 self.boost_button,
@@ -8502,6 +8803,10 @@ class ClickerApp:
             getattr(self, name).clear()
         self.account_dialog_buttons = {}
         self.account_status = None
+        self.creator_entry = None
+        self.creator_button = None
+        self.creator_status = None
+        self._creator_text = ""
         self.update_status = None
         self.update_entry = None
         self.volume_slider = None

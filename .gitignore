@@ -28,3 +28,7 @@ aurumfall_progress.json
 klikacz_save.json
 klikacz_save.old.json
 *.backup-*.json
+
+trailer/
+
+aurumfall_error.log
