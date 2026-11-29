@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.5"
+GAME_VERSION = "2.3.6"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2520,20 +2520,28 @@ def write_swap_script(new_exe: Path, target: Path, pid: int) -> Path:
     co sekundę (do 90 razy). Na końcu uruchamiamy to, co leży w folderze.
     """
     script = new_exe.with_name("aktualizacja.bat")
+    # Bez potoków (`tasklist | findstr`): w ukrytej konsoli findstr dostawał
+    # własne okno i czekał na wejście, więc okno wisiało na ekranie, a podmiana
+    # nigdy nie dochodziła do skutku. Sprawdzenie PID idzie przez plik w %TEMP%.
     body = (
         "@echo off\r\n"
         "setlocal\r\n"
         f'set "PID={pid}"\r\n'
         f'set "TARGET={target}"\r\n'
         f'set "NEW={new_exe}"\r\n'
+        'set "CHECK=%TEMP%\\aurumfall_wait.txt"\r\n'
         "set /a WAITS=0\r\n"
         ":wait\r\n"
         "ping -n 2 127.0.0.1 >nul 2>&1\r\n"
-        'tasklist /fi "PID eq %PID%" /nh 2>nul | findstr "%PID%" >nul\r\n'
+        'tasklist /nh /fi "PID eq %PID%" >"%CHECK%" 2>nul\r\n'
+        # Pełna ścieżka: w PATH bywa unixowe find (Git), które nie rozumie
+        # tych argumentów i zwraca błąd, przez co podmiana szła od razu.
+        '"%SystemRoot%\\System32\\find.exe" /i "%PID%" "%CHECK%" >nul 2>&1\r\n'
         "if errorlevel 1 goto swap\r\n"
         "set /a WAITS+=1\r\n"
         "if %WAITS% lss 60 goto wait\r\n"
         ":swap\r\n"
+        'del "%CHECK%" >nul 2>&1\r\n'
         "set /a TRIES=0\r\n"
         ":try\r\n"
         'attrib -r -h -s "%TARGET%" >nul 2>&1\r\n'
@@ -2545,7 +2553,8 @@ def write_swap_script(new_exe: Path, target: Path, pid: int) -> Path:
         "goto try\r\n"
         ":launch\r\n"
         'start "" "%TARGET%"\r\n'
-        'del "%~f0"\r\n'
+        'del "%~f0" >nul 2>&1\r\n'
+        "exit /b\r\n"
     )
     try:
         payload = body.encode("mbcs", "replace")
@@ -2553,6 +2562,25 @@ def write_swap_script(new_exe: Path, target: Path, pid: int) -> Path:
         payload = body.encode("utf-8", "replace")
     script.write_bytes(payload)
     return script
+
+
+def clean_update_leftovers() -> None:
+    """Sprząta pliki po przerwanej aktualizacji (stary .bat, .new.exe, .part).
+
+    Bez tego po nieudanej podmianie zostawał w folderze gry okno `findstr`
+    i plik `Aurumfall.new.exe`, który blokował kolejne próby.
+    """
+    now = time.time()
+    for path, min_age in (
+        (APP_DIR / "aktualizacja.bat", 600.0),
+        (APP_DIR / "Aurumfall.new.exe", 600.0),
+        (APP_DIR / "Aurumfall.new.part", 0.0),
+    ):
+        try:
+            if path.is_file() and now - path.stat().st_mtime >= min_age:
+                clear_path(path)
+        except OSError:
+            pass
 
 
 # -------------------------------------------------------------- moneta ---
@@ -6930,7 +6958,9 @@ class ClickerApp:
         target = Path(sys.executable).resolve()
         flags = 0
         if sys.platform == "win32":
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            # Tylko ukryte okno: DETACHED_PROCESS dawało dzieciom cmd własne,
+            # widoczne konsole (mignięcia i wiszące okno `findstr`).
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         try:
             script = write_swap_script(new_exe, target, os.getpid())
             subprocess.Popen(["cmd", "/c", str(script)], creationflags=flags, close_fds=True)
@@ -8878,6 +8908,7 @@ class ClickerApp:
 
 
 def main() -> None:
+    clean_update_leftovers()
     root = tk.Tk()
     ClickerApp(root)
     root.mainloop()
