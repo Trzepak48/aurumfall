@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.7"
+GAME_VERSION = "2.3.8"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -4981,7 +4981,7 @@ class ClickerApp:
         self._build_arena()
         self._build_shop()
 
-        self.root.minsize(860, 600)
+        self.root.minsize(880, 700)
         self.root.update_idletasks()
         self._layout()
         self.root.bind("<Configure>", self._layout)
@@ -4991,8 +4991,8 @@ class ClickerApp:
         scale = ui_scale(self.state.settings)
         screen_w = self.root.winfo_screenwidth() or 1920
         screen_h = self.root.winfo_screenheight() or 1080
-        width = max(860, min(int(WINDOW_W * scale), int(screen_w * 0.96)))
-        height = max(600, min(int(WINDOW_H * scale), int(screen_h * 0.92)))
+        width = max(880, min(int(WINDOW_W * scale), int(screen_w * 0.96)))
+        height = max(700, min(int(WINDOW_H * scale), int(screen_h * 0.92)))
         return width, height
 
     def _layout(self, _event: object = None) -> None:
@@ -5022,7 +5022,16 @@ class ClickerApp:
         panel_top = 120 + max(0, (free - panel_h) // 2)
         arena_w = max(280, min(450, int(content_w * 0.40)))
         shop_w = max(340, content_w - arena_w - 26)
-        coin_side = max(128, min(264, arena_w - 34, panel_h - 252))
+        # Arena ma stałą górę (baner, nazwa świata, licznik, tempo) i stały dół
+        # (przyciski, pasek rebirthu, podpowiedzi) — razem ~556 px. Moneta dostaje
+        # tylko resztę, inaczej przy niższym oknie siatka obcina jej dół.
+        # W niskim oknie baner świata jest niższy, żeby moneta nie skurczyła się do niczego.
+        banner_h = 88 if panel_h < 760 else 120
+        banner = getattr(self, "world_banner", None)
+        if banner is not None and banner.winfo_height() != banner_h:
+            banner.configure(height=banner_h)
+        overhead = 556 - (120 - banner_h)
+        coin_side = max(88, min(264, arena_w - 34, panel_h - overhead))
         self.coin.resize(coin_side)
 
         self._arena.place(x=content_x, y=panel_top, width=arena_w, height=panel_h)
@@ -8462,11 +8471,39 @@ class ClickerApp:
     # --- złota moneta ---
 
     def _arena_spot(self) -> tuple[int, int]:
+        """Miejsce na złotą monetę — tylko na gładkim tle panelu.
+
+        Kwadratowe tło canvasa widać, gdy moneta wskoczy na obrazek świata,
+        więc losujemy poniżej banera, a nie na nim.
+        """
         width = max(200, self._arena.winfo_width())
         height = max(300, self._arena.winfo_height())
         size = GoldenCoin.SIZE
+        banner = getattr(self, "world_banner", None)
+        top = 140
+        if banner is not None and banner.winfo_ismapped():
+            top = banner.winfo_y() + banner.winfo_height() + 10
+        bottom = height - size - 130
+        if bottom <= top:
+            bottom = top
+        # Najlepiej w marginesie obok dużej monety: tam tło to gładki panel,
+        # więc prostokąt canvasa nie odcina się od rysunku monety ani od banera.
+        coin = getattr(self, "coin", None)
+        if coin is not None and coin.winfo_ismapped():
+            coin_x, coin_w = coin.winfo_x(), coin.winfo_width()
+            coin_y, coin_h = coin.winfo_y(), coin.winfo_height()
+            spots = [
+                spot
+                for spot in (coin_x - size - 12, coin_x + coin_w + 12)
+                if spot >= 12 and spot + size <= width - 12
+            ]
+            if spots:
+                top_spot = max(top, coin_y)
+                bottom_spot = min(bottom, coin_y + coin_h - size)
+                y = random.randint(top_spot, max(top_spot, bottom_spot))
+                return random.choice(spots), y
         x = random.randint(20, max(20, width - size - 20))
-        y = random.randint(140, max(140, height - size - 130))
+        y = random.randint(top, max(top, bottom))
         return x, y
 
     def _spawn_golden(self) -> None:
