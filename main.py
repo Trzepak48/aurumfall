@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.6"
+GAME_VERSION = "2.3.7"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2512,69 +2512,82 @@ def download_update(
     return target
 
 
-def write_swap_script(new_exe: Path, target: Path, pid: int) -> Path:
-    """Pisze .bat, który po zamknięciu gry podmienia .exe i uruchamia nowy.
+def apply_update_inplace(new_exe: Path, target: Path) -> None:
+    """Podmienia .exe bez żadnego skryptu .bat.
 
-    Plik bywa zablokowany przez antywirusa, więc podmiana idzie w pętli:
-    czekamy na koniec procesu gry (do minuty), a potem próbujemy przenosić plik
-    co sekundę (do 90 razy). Na końcu uruchamiamy to, co leży w folderze.
+    Windows pozwala zmienić nazwę uruchomionego pliku, więc stary exe schodzi
+    na `Aurumfall.old.exe`, a nowy zajmuje jego nazwę. Nie ma czekania na PID-y,
+    żadnych okien konsoli ani plików w %TEMP% — zostaje tylko `.old`, który gra
+    kasuje przy starcie. Gdy przeniesienie się nie uda (antywirus, uprawnienia),
+    nazwa wraca na miejsce, żeby gracz nie został bez .exe.
     """
-    script = new_exe.with_name("aktualizacja.bat")
-    # Bez potoków (`tasklist | findstr`): w ukrytej konsoli findstr dostawał
-    # własne okno i czekał na wejście, więc okno wisiało na ekranie, a podmiana
-    # nigdy nie dochodziła do skutku. Sprawdzenie PID idzie przez plik w %TEMP%.
-    body = (
-        "@echo off\r\n"
-        "setlocal\r\n"
-        f'set "PID={pid}"\r\n'
-        f'set "TARGET={target}"\r\n'
-        f'set "NEW={new_exe}"\r\n'
-        'set "CHECK=%TEMP%\\aurumfall_wait.txt"\r\n'
-        "set /a WAITS=0\r\n"
-        ":wait\r\n"
-        "ping -n 2 127.0.0.1 >nul 2>&1\r\n"
-        'tasklist /nh /fi "PID eq %PID%" >"%CHECK%" 2>nul\r\n'
-        # Pełna ścieżka: w PATH bywa unixowe find (Git), które nie rozumie
-        # tych argumentów i zwraca błąd, przez co podmiana szła od razu.
-        '"%SystemRoot%\\System32\\find.exe" /i "%PID%" "%CHECK%" >nul 2>&1\r\n'
-        "if errorlevel 1 goto swap\r\n"
-        "set /a WAITS+=1\r\n"
-        "if %WAITS% lss 60 goto wait\r\n"
-        ":swap\r\n"
-        'del "%CHECK%" >nul 2>&1\r\n'
-        "set /a TRIES=0\r\n"
-        ":try\r\n"
-        'attrib -r -h -s "%TARGET%" >nul 2>&1\r\n'
-        'move /y "%NEW%" "%TARGET%" >nul 2>&1\r\n'
-        "if not errorlevel 1 goto launch\r\n"
-        "set /a TRIES+=1\r\n"
-        "if %TRIES% geq 90 goto launch\r\n"
-        "ping -n 2 127.0.0.1 >nul 2>&1\r\n"
-        "goto try\r\n"
-        ":launch\r\n"
-        'start "" "%TARGET%"\r\n'
-        'del "%~f0" >nul 2>&1\r\n'
-        "exit /b\r\n"
-    )
+    backup = target.with_name("Aurumfall.old.exe")
+    clear_path(backup)
+    os.replace(target, backup)
     try:
-        payload = body.encode("mbcs", "replace")
-    except LookupError:  # poza Windows: kodowanie ANSI nie istnieje
-        payload = body.encode("utf-8", "replace")
-    script.write_bytes(payload)
-    return script
+        move_with_retry(new_exe, target, attempts=6, delay=0.3)
+    except OSError:
+        try:
+            if not target.exists():
+                os.replace(backup, target)
+        except OSError:
+            pass
+        raise
+
+
+def wait_for_process(pid: int, timeout: float = 12.0) -> None:
+    """Czeka, aż proces o danym PID zniknie.
+
+    Nowa wersja startuje jeszcze przed domknięciem starej, żeby nie było okna
+    po restarcie — musi więc odczekać, nim sięgnie do zapisu i serwera kont.
+    """
+    if pid <= 0:
+        return
+    if sys.platform != "win32":
+        time.sleep(0.8)
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if not handle:
+            time.sleep(0.8)
+            return
+        try:
+            kernel32.WaitForSingleObject(handle, int(timeout * 1000))
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        time.sleep(0.8)
+
+
+def update_wait_pid() -> int:
+    """PID z argumentu `--wait-pid`, na który ma poczekać świeżo uruchomiona gra."""
+    args = list(sys.argv[1:])
+    for index, arg in enumerate(args):
+        if arg == "--wait-pid" and index + 1 < len(args):
+            raw = args[index + 1]
+        elif arg.startswith("--wait-pid="):
+            raw = arg.split("=", 1)[1]
+        else:
+            continue
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return 0
+    return 0
 
 
 def clean_update_leftovers() -> None:
-    """Sprząta pliki po przerwanej aktualizacji (stary .bat, .new.exe, .part).
-
-    Bez tego po nieudanej podmianie zostawał w folderze gry okno `findstr`
-    i plik `Aurumfall.new.exe`, który blokował kolejne próby.
-    """
+    """Kasuje pliki po aktualizacji: stary `.old`, resztki `.new` i stary `.bat`."""
     now = time.time()
     for path, min_age in (
-        (APP_DIR / "aktualizacja.bat", 600.0),
-        (APP_DIR / "Aurumfall.new.exe", 600.0),
+        (APP_DIR / "Aurumfall.old.exe", 0.0),
+        (APP_DIR / "Aurumfall.old.part", 0.0),
+        (APP_DIR / "Aurumfall.new.exe", 0.0),
         (APP_DIR / "Aurumfall.new.part", 0.0),
+        (APP_DIR / "aktualizacja.bat", 0.0),
     ):
         try:
             if path.is_file() and now - path.stat().st_mtime >= min_age:
@@ -4968,6 +4981,7 @@ class ClickerApp:
         self._build_arena()
         self._build_shop()
 
+        self.root.minsize(860, 600)
         self.root.update_idletasks()
         self._layout()
         self.root.bind("<Configure>", self._layout)
@@ -4977,8 +4991,8 @@ class ClickerApp:
         scale = ui_scale(self.state.settings)
         screen_w = self.root.winfo_screenwidth() or 1920
         screen_h = self.root.winfo_screenheight() or 1080
-        width = max(900, min(int(WINDOW_W * scale), int(screen_w * 0.96)))
-        height = max(620, min(int(WINDOW_H * scale), int(screen_h * 0.92)))
+        width = max(860, min(int(WINDOW_W * scale), int(screen_w * 0.96)))
+        height = max(600, min(int(WINDOW_H * scale), int(screen_h * 0.92)))
         return width, height
 
     def _layout(self, _event: object = None) -> None:
@@ -4998,15 +5012,18 @@ class ClickerApp:
         if self._bg_item is not None:
             self.backdrop.coords(self._bg_item, width / 2, height / 2)
 
-        content_w = min(1150, max(820, width - 48))
-        content_x = (width - content_w) // 2
+        # Panel nie może wyjść za okno: przy wąskim oknie (albo po powrocie z F11)
+        # stare minimalne szerokości wypychały arenę poza lewą krawędź i ucinały
+        # monetę, a sklep wystawał poza prawą.
+        content_w = max(660, min(1150, width - 28))
+        content_x = max(8, (width - content_w) // 2)
         free = height - 120 - 30
-        panel_h = max(470, min(free, 820))
+        panel_h = max(398, min(free, 820))
         panel_top = 120 + max(0, (free - panel_h) // 2)
-        arena_w = max(330, min(450, int(content_w * 0.40)))
-        shop_w = max(390, content_w - arena_w - 32)
-
-        self.coin.resize(264 if panel_h >= 700 else 206)
+        arena_w = max(280, min(450, int(content_w * 0.40)))
+        shop_w = max(340, content_w - arena_w - 26)
+        coin_side = max(128, min(264, arena_w - 34, panel_h - 252))
+        self.coin.resize(coin_side)
 
         self._arena.place(x=content_x, y=panel_top, width=arena_w, height=panel_h)
         self._shop.place(
@@ -6956,18 +6973,36 @@ class ClickerApp:
         # opis zmian zostaje w pliku zapisu, więc po restarcie pokaże się „Co nowego”
         save_state(self.state)
         target = Path(sys.executable).resolve()
-        flags = 0
-        if sys.platform == "win32":
-            # Tylko ukryte okno: DETACHED_PROCESS dawało dzieciom cmd własne,
-            # widoczne konsole (mignięcia i wiszące okno `findstr`).
-            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         try:
-            script = write_swap_script(new_exe, target, os.getpid())
-            subprocess.Popen(["cmd", "/c", str(script)], creationflags=flags, close_fds=True)
+            apply_update_inplace(new_exe, target)
         except OSError as exc:
             self._update_busy = False
             self._set_update_status(
-                tr(f"Nie udało się podmienić pliku: {exc}", f"Could not replace the file: {exc}"), DANGER
+                tr(
+                    f"Nie udało się podmienić pliku: {exc} — pobierz nową wersję ręcznie",
+                    f"Could not replace the file: {exc} — download the new version manually",
+                ),
+                DANGER,
+            )
+            self._toast(tr("Aktualizacja nie udała się", "The update failed"))
+            return
+        try:
+            flags = 0
+            if sys.platform == "win32":
+                flags = subprocess.CREATE_NO_WINDOW
+            subprocess.Popen(
+                [str(target), "--wait-pid", str(os.getpid())],
+                creationflags=flags,
+                close_fds=True,
+            )
+        except OSError as exc:
+            self._update_busy = False
+            self._set_update_status(
+                tr(
+                    f"Nowa wersja jest w folderze, ale nie wystartowała: {exc}",
+                    f"The new version is in place but did not start: {exc}",
+                ),
+                DANGER,
             )
             return
         self._set_update_status(
@@ -8243,6 +8278,12 @@ class ClickerApp:
     # --- akcje ---
 
     def _on_coin_click(self, x: float, y: float) -> None:
+        # Po rebirthcie licznik monet spada do zera; klik w trakcie tej animacji
+        # zostawiał stary wynik na ekranie. Zamiast tego domykamy animację.
+        if self._shown_coins > self.state.coins + 1.0:
+            self._shown_coins = self.state.coins
+            set_text(self.coins_label, fmt(self._shown_coins))
+            return
         gain = self.state.click_value()
         self.state.add(gain)
         self.state.clicks += 1
@@ -8908,6 +8949,9 @@ class ClickerApp:
 
 
 def main() -> None:
+    # po aktualizacji stara gra jeszcze się domyka - czekamy na nią, zanim
+    # wczytamy zapis i wezniemy sie do serwera kont
+    wait_for_process(update_wait_pid())
     clean_update_leftovers()
     root = tk.Tk()
     ClickerApp(root)

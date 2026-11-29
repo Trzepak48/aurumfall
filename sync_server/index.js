@@ -3,7 +3,7 @@
 // (AES-GCM, klucz z ADMIN_KEY) na potrzeby panelu admina, tokeny urzadzen i kopie zapisu.
 // W bazie nie ma hasla w czystej postaci - kopie da sie odczytac tylko z ADMIN_KEY.
 
-const SERVER_VERSION = 10;
+const SERVER_VERSION = 12;
 // odznaki, ktore mozna nadac z panelu admina
 const BADGES = ["owner", "og", "partner", "beta"];
 const BOARD_CACHE_MS = 45_000;
@@ -836,6 +836,16 @@ function checkSave(data, previous, elapsedSeconds) {
   if (!previous) return "";
 
   const prevCoins = Math.max(0, Number(previous.coins) || 0);
+  // Pusty zapis (świeże konto albo konto, któremu wcześniejsze próby odbiły się
+  // od tych widełek) nie może blokować pierwszego prawdziwego wgrania postępu:
+  // bez tego gracz z 21 mld monet nigdy nie wysłałby zapisu, bo "poprzednio"
+  // było zero.
+  const wasEmpty =
+    prevCoins <= 0 &&
+    (Number(previous.total_earned) || 0) <= 0 &&
+    (Number(previous.prestige) || 0) <= 0 &&
+    investedValue(previous) <= 0;
+  if (wasEmpty) return "";
   // tempo liczymy z POPRZEDNIEJ kopii: nowe poziomy nie mogły zarabiać wcześniej,
   // więc podrobione poziomy nie usprawiedliwią skoku monet
   const rate = estimateIncome(previous);
@@ -1104,6 +1114,22 @@ async function badgeMap(env) {
   return map;
 }
 
+// Monety i rebirthy trzymamy w kolumnach `users`, ale stare wpisy mają tam zera
+// (kolumny doszły póżniej). Wtedy bierzemy wartości z zapisu, żeby ranking nie
+// pokazywał 0 graczom z postępem.
+function statsFromSave(raw) {
+  try {
+    const data = raw ? JSON.parse(raw) : null;
+    if (!data || typeof data !== "object") return { coins: 0, prestige: 0 };
+    return {
+      coins: Math.max(0, Number(data.coins) || 0),
+      prestige: Math.max(0, Math.floor(Number(data.prestige) || 0)),
+    };
+  } catch (error) {
+    return { coins: 0, prestige: 0 };
+  }
+}
+
 async function handleLeaderboard(request, env) {
   const url = new URL(request.url);
   const sort = url.searchParams.get("sort") === "rebirths" ? "rebirths" : "coins";
@@ -1120,32 +1146,48 @@ async function handleLeaderboard(request, env) {
     return cached;
   }
 
-  const order = sort === "rebirths" ? "rebirths DESC, coins DESC" : "coins DESC, rebirths DESC";
   const result = await env.DB.prepare(
-    `SELECT name, display, coins, rebirths, updated, created
-     FROM users WHERE updated > 0 ORDER BY ${order}, name LIMIT 100`,
+    `SELECT u.name AS name, u.display AS display, u.coins AS coins, u.rebirths AS rebirths,
+            u.updated AS updated, u.created AS created, s.data AS save
+     FROM users u LEFT JOIN saves s ON s.user_id = u.id
+     WHERE u.updated > 0 LIMIT 100`,
   ).all();
   const badges = await badgeMap(env);
-  const players = (result.results || []).map((row, index) => ({
-    rank: index + 1,
-    name: row.display,
-    coins: Number(row.coins) || 0,
-    rebirths: Number(row.rebirths) || 0,
-    updated: Number(row.updated) || 0,
-    created: Number(row.created) || 0,
-    badges: badges.get(row.name) || [],
-  }));
+  const rows = (result.results || []).map((row) => {
+    const stats = statsFromSave(row.save);
+    const coins = Number(row.coins) || 0;
+    const rebirths = Number(row.rebirths) || 0;
+    return {
+      name: row.display,
+      coins: coins > 0 ? coins : stats.coins,
+      rebirths: rebirths > 0 ? rebirths : stats.prestige,
+      updated: Number(row.updated) || 0,
+      created: Number(row.created) || 0,
+      badges: badges.get(row.name) || [],
+    };
+  });
+  rows.sort((left, right) => {
+    const first = sort === "rebirths" ? right.rebirths - left.rebirths : right.coins - left.coins;
+    const second = sort === "rebirths" ? right.coins - left.coins : right.rebirths - left.rebirths;
+    return first || second || String(left.name).localeCompare(String(right.name));
+  });
+  const players = rows.map((row, index) => ({ rank: index + 1, ...row }));
 
   let me = null;
   if (who) {
     const row = await env.DB.prepare(
-      "SELECT display, coins, rebirths, created, updated FROM users WHERE name = ?",
+      `SELECT u.display AS display, u.coins AS coins, u.rebirths AS rebirths,
+              u.created AS created, u.updated AS updated, s.data AS save
+       FROM users u LEFT JOIN saves s ON s.user_id = u.id WHERE u.name = ?`,
     )
       .bind(who)
       .first();
     if (row) {
+      const stats = statsFromSave(row.save);
+      const coins = Number(row.coins) || 0 || stats.coins;
+      const rebirths = Number(row.rebirths) || 0 || stats.prestige;
       const column = sort === "rebirths" ? "rebirths" : "coins";
-      const value = Number(row[column]) || 0;
+      const value = sort === "rebirths" ? rebirths : coins;
       const better = await env.DB.prepare(
         `SELECT COUNT(*) AS ahead FROM users WHERE updated > 0 AND ${column} > ?`,
       )
@@ -1154,8 +1196,8 @@ async function handleLeaderboard(request, env) {
       me = {
         rank: Number(better?.ahead || 0) + 1,
         name: row.display,
-        coins: Number(row.coins) || 0,
-        rebirths: Number(row.rebirths) || 0,
+        coins,
+        rebirths,
         created: Number(row.created) || 0,
         updated: Number(row.updated) || 0,
         badges: badges.get(who) || [],
@@ -1199,13 +1241,14 @@ async function handleProfile(request, env) {
   const stats = save && typeof save === "object" ? save : {};
   const worlds = Array.isArray(stats.worlds) ? stats.worlds.length : 0;
   const achievements = Array.isArray(stats.achievements) ? stats.achievements.length : 0;
+  const saveStats = statsFromSave(row.data);
   return json({
     name: row.name,
     display: row.display,
     created: Number(row.created) || 0,
     updated: Number(row.updated) || 0,
-    coins: Number(row.coins) || 0,
-    rebirths: Number(row.rebirths) || 0,
+    coins: Number(row.coins) || saveStats.coins,
+    rebirths: Number(row.rebirths) || saveStats.prestige,
     badges: badges.get(row.name) || [],
     stats: {
       clicks: Math.floor(Number(stats.clicks) || 0),
