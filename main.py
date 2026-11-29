@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.11"
+GAME_VERSION = "2.3.12"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -4014,6 +4014,7 @@ class ClickerApp:
         self.account_status: tk.Label | None = None
         self.account_buttons: dict[str, tk.Button] = {}
         self._account_dialog: tk.Toplevel | None = None
+        self._help_dialog: tk.Toplevel | None = None
         self.account_name_entry: tk.Entry | None = None
         self.account_password_entry: tk.Entry | None = None
         self.account_dialog_error: tk.Label | None = None
@@ -6977,25 +6978,32 @@ class ClickerApp:
             )
             return
         notes = str(info.get("notes") or "").strip()
-        self._open_modal(
-            title=tr("Nowa wersja", "New version"),
-            headline=tr(
-                f"Aurumfall {remote} jest do pobrania",
-                f"Aurumfall {remote} is available to download",
-            ),
-            note=notes
-            or tr(
-                "Gra pobierze nową wersję i uruchomi się ponownie. Postęp zostaje.",
-                "The game downloads the new version and restarts. Your progress stays.",
-            ),
-            glyph="↻",
-            accent=GOLD_SOFT,
-            buttons=[
-                (tr("Zaktualizuj teraz", "Update now"), True, lambda: self._install_update(info)),
-                (tr("Pobierz ręcznie", "Download manually"), False, self._open_download_page),
-                (tr("Później", "Later"), False, self._close_modal),
-            ],
+        fallback = tr(
+            "Gra pobierze nową wersję i uruchomi się ponownie. Postęp zostaje.",
+            "The game downloads the new version and restarts. Your progress stays.",
         )
+
+        def show() -> None:
+            self._open_modal(
+                title=tr("Nowa wersja", "New version"),
+                headline=tr(
+                    f"Aurumfall {remote} jest do pobrania",
+                    f"Aurumfall {remote} is available to download",
+                ),
+                note=notes or fallback,
+                glyph="↻",
+                accent=GOLD_SOFT,
+                buttons=[
+                    (tr("Zaktualizuj teraz", "Update now"), True,
+                     lambda: self._install_update(info)),
+                    (tr("Pobierz ręcznie", "Download manually"), False, self._open_download_page),
+                    (tr("Później", "Later"), False, self._close_modal),
+                ],
+            )
+
+        # przez kolejkę: oferta nie może przepaść, gdy na starcie otwarte jest
+        # „Witaj ponownie” albo „Co nowego”
+        self._queue_modal(show)
 
     def _install_update(self, info: dict) -> None:
         self._close_modal()
@@ -8015,6 +8023,8 @@ class ClickerApp:
                     return  # ktoś właśnie pisze w polu tekstowym
             except tk.TclError:  # pragma: no cover - widget już zniknął
                 pass
+        if self._dialog_open():
+            return  # pod okienkiem skróty nie mogą klikać ani zmieniać zakładek
         key = str(getattr(event, "keysym", "") or "")
         if key == "F1":
             self._show_help()
@@ -8028,7 +8038,31 @@ class ClickerApp:
             if 0 <= index < len(keys):
                 self._select_tab(keys[index])
 
+    def _dialog_open(self) -> bool:
+        """Czy na wierzchu jest nasze okno: modal albo okno konta/odzyskiwania/kodu/pomocy."""
+        if self._modal is not None:
+            return True
+        for name in ("_account_dialog", "_recover_dialog", "_code_dialog", "_help_dialog"):
+            window = getattr(self, name, None)
+            if window is None:
+                continue
+            try:
+                if window.winfo_exists():
+                    return True
+            except tk.TclError:
+                pass
+        return False
+
     def _show_help(self) -> None:
+        existing = self._help_dialog
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    existing.focus_force()
+                    return
+            except tk.TclError:
+                pass
         window = tk.Toplevel(self.root)
         window.title(tr("Skróty i pomoc", "Shortcuts and help"))
         window.configure(bg=PANEL)
@@ -8059,11 +8093,24 @@ class ClickerApp:
             tk.Label(
                 grid, text=desc, font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, anchor="w"
             ).grid(row=index, column=1, sticky="w", pady=3)
+        self._help_dialog = window
+        window.bind("<Destroy>", self._forget_help)
         self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(anchor="w")
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
         window.geometry(f"+{x}+{y}")
+
+    def _forget_help(self, _event: object = None) -> None:
+        """Zapomina okno pomocy dopiero, gdy naprawdę zniknęło (Destroy leci też od dzieci)."""
+        window = self._help_dialog
+        if window is not None:
+            try:
+                if window.winfo_exists():
+                    return
+            except tk.TclError:
+                pass
+        self._help_dialog = None
 
     # --- karta "co dalej" ---
 
@@ -8969,6 +9016,7 @@ class ClickerApp:
         self.sfx_label = None
         self._recover_dialog = None
         self._code_dialog = None
+        self._help_dialog = None
         self.save_status = None
         self.toast_label = None
         self.daily_button = None
