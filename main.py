@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.9"
+GAME_VERSION = "2.3.10"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -1626,6 +1626,12 @@ WEEKLY_QUEST = DailyQuest(
 
 def fmt(value: float) -> str:
     """Formatuje liczbe: 0,5 / 999 / 1,5 tys. / 2,3 mln (po angielsku 1.5K / 2.3M)."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "0"
+    if not math.isfinite(value):
+        return "0"  # uszkodzony zapis nie może wypisać w grze "nan"
     pretty = LANG == "pl"
     if value < 1000:
         if abs(value - round(value)) < 0.05:
@@ -1829,7 +1835,11 @@ def load_state() -> GameState:
     try:
         raw = json.loads(source.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        # plik ustawień zniknął albo się uszkodził - postęp z pliku obok i tak ratuje grę
         SAVE_META["missing"] = False
+        local = read_progress()
+        if isinstance(local, dict):
+            return parse_state(local)
         return GameState()
     if not isinstance(raw, dict):
         raw = {}
