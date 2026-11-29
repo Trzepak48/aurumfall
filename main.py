@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.8"
+GAME_VERSION = "2.3.9"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2142,6 +2142,10 @@ ACCOUNT_ERRORS: dict[str, tuple[str, str]] = {
     "code_used": (
         "Ten kod twórcy został już użyty na tym koncie.",
         "This creator code was already used on this account.",
+    ),
+    "code_already": (
+        "To konto użyło już kodu twórcy — drugi kod nie da bonusu.",
+        "This account already used a creator code — a second code gives no bonus.",
     ),
     "no_recovery": (
         "To konto nie ma kodu odzyskiwania. Zaloguj się i wygeneruj go w Ustawieniach.",
@@ -6531,7 +6535,8 @@ class ClickerApp:
         label.configure(text=text, fg=color)
         button = getattr(self, "creator_button", None)
         if button is not None and button.winfo_exists():
-            button.configure(state="disabled" if self._sync_busy else "normal")
+            locked = bool(self._sync_busy or self.state.creator_code)
+            button.configure(state="disabled" if locked else "normal")
 
     def _tick_creator_bonus(self) -> None:
         """Odlicza bonus w podpisie — bez przerysowywania całego panelu."""
@@ -6604,6 +6609,11 @@ class ClickerApp:
         )
         self.creator_status.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 10))
         self._creator_text = ""
+        if self.state.creator_code:
+            # jedno konto = jeden kod, więc po użyciu pole znika z gry
+            self.creator_entry.configure(state="disabled")
+            self.creator_entry.insert(0, self.state.creator_code)
+            self.creator_button.configure(state="disabled")
         self._refresh_creator_ui()
         return row + 1
 
@@ -6612,6 +6622,15 @@ class ClickerApp:
         if not token:
             self._set_creator_note(
                 tr("Zaloguj się, żeby użyć kodu twórcy.", "Log in to use a creator code."),
+                GOLD_SOFT,
+            )
+            return
+        if self.state.creator_code:
+            self._set_creator_note(
+                tr(
+                    f"Kod {self.state.creator_code} jest już przypisany do tego konta — drugi kod nie da bonusu.",
+                    f"Code {self.state.creator_code} is already bound to this account — a second code gives no bonus.",
+                ),
                 GOLD_SOFT,
             )
             return
@@ -6647,10 +6666,16 @@ class ClickerApp:
         entry = getattr(self, "creator_entry", None)
         if entry is not None and entry.winfo_exists():
             entry.delete(0, "end")
+            entry.insert(0, self.state.creator_code)
+            entry.configure(state="disabled")
+        button = getattr(self, "creator_button", None)
+        if button is not None and button.winfo_exists():
+            button.configure(state="disabled")
         self.audio.play("buy")
         save_state(self.state)
         self._refresh_creator_ui()
-        self._push_cloud()
+        # kod i koniec bonusu muszą wejść na konto od razu, żeby przetrwały restart
+        self._push_cloud(force=True)
         percent = int(round(CREATOR_TAP_BONUS * 100))
         self._toast(
             tr(
@@ -6664,7 +6689,7 @@ class ClickerApp:
         self.audio.play("error")
         button = getattr(self, "creator_button", None)
         if button is not None and button.winfo_exists():
-            button.configure(state="normal")
+            button.configure(state="disabled" if self.state.creator_code else "normal")
 
     def _settings_info(self, parent: tk.Misc, row: int) -> int:
         card = self._settings_card(parent, row)

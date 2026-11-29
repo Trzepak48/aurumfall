@@ -3,7 +3,7 @@
 // (AES-GCM, klucz z ADMIN_KEY) na potrzeby panelu admina, tokeny urzadzen i kopie zapisu.
 // W bazie nie ma hasla w czystej postaci - kopie da sie odczytac tylko z ADMIN_KEY.
 
-const SERVER_VERSION = 12;
+const SERVER_VERSION = 13;
 // odznaki, ktore mozna nadac z panelu admina
 const BADGES = ["owner", "og", "partner", "beta"];
 const BOARD_CACHE_MS = 45_000;
@@ -1311,6 +1311,14 @@ async function handleRedeemCode(request, env) {
     .first();
   if (!row) return json({ error: "code_invalid" }, 404);
   if (!Number(row.active)) return json({ error: "code_invalid" }, 404);
+
+  // Jedno konto = jeden kod twórcy na zawsze: drugi kod nie może dać bonusu.
+  const anyUse = await env.DB.prepare(
+    "SELECT code FROM creator_uses WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+  )
+    .bind(user.id)
+    .first();
+  if (anyUse) return json({ error: "code_already", code: anyUse.code }, 409);
 
   const used = await env.DB.prepare("SELECT id FROM creator_uses WHERE code = ? AND user_id = ?")
     .bind(code, user.id)
