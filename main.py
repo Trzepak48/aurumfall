@@ -185,7 +185,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.10"
+GAME_VERSION = "2.3.11"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -4738,7 +4738,11 @@ class ClickerApp:
             if primary:
                 button.set_ready(True)
 
-        self.root.bind("<Return>", lambda _event: buttons[0][2]())
+        # Enter tylko przy okienku z jednym przyciskiem („Odbierz”, „OK”). Przy wyborze
+        # typu „Wczytaj / Zostaw mój” albo „Wyzeruj postęp” Enter nie może zdecydować za gracza.
+        self.root.unbind("<Return>")
+        if len(buttons) == 1:
+            self.root.bind("<Return>", lambda _event: buttons[0][2]())
 
     def _ask(
         self,
@@ -4752,16 +4756,19 @@ class ClickerApp:
         accent: str = GOLD,
         on_no: Callable[[], None] | None = None,
     ) -> None:
-        self._open_modal(
-            title=title,
-            headline=headline,
-            note=note,
-            glyph=glyph,
-            accent=accent,
-            buttons=[
-                (yes_label or tr("Tak", "Yes"), True, lambda: self._modal_action(on_yes)),
-                (no_label or tr("Nie", "No"), False, lambda: self._modal_action(on_no)),
-            ],
+        # przez kolejkę: pytanie nie może zniknąć, gdy w tle jest już inne okienko
+        self._queue_modal(
+            lambda: self._open_modal(
+                title=title,
+                headline=headline,
+                note=note,
+                glyph=glyph,
+                accent=accent,
+                buttons=[
+                    (yes_label or tr("Tak", "Yes"), True, lambda: self._modal_action(on_yes)),
+                    (no_label or tr("Nie", "No"), False, lambda: self._modal_action(on_no)),
+                ],
+            )
         )
 
     def _show_welcome(self, earned: float, capped: float) -> None:
@@ -8790,15 +8797,18 @@ class ClickerApp:
 
         items = payload.get("snapshots") if isinstance(payload, dict) else None
         if not isinstance(items, list) or not items:
-            self._open_modal(
-                title=tr("Migawki zapisu", "Save snapshots"),
-                headline=tr(
-                    "Brak migawek — pierwsza powstanie przy kolejnym zapisie",
-                    "No snapshots yet — the first one appears on the next save",
-                ),
-                buttons=[(tr("OK", "OK"), True, self._close_modal)],
-                glyph="⧉",
-                accent=INFO,
+            # przez kolejkę: lista migawek nie może zniknąć pod innym okienkiem
+            self._queue_modal(
+                lambda: self._open_modal(
+                    title=tr("Migawki zapisu", "Save snapshots"),
+                    headline=tr(
+                        "Brak migawek — pierwsza powstanie przy kolejnym zapisie",
+                        "No snapshots yet — the first one appears on the next save",
+                    ),
+                    buttons=[(tr("OK", "OK"), True, self._close_modal)],
+                    glyph="⧉",
+                    accent=INFO,
+                )
             )
             return
         buttons: list[tuple[str, bool, Callable[[], None]]] = []
@@ -8813,16 +8823,18 @@ class ClickerApp:
             label = tr(f"{when} · {fmt(coins)} monet", f"{when} · {fmt(coins)} coins")
             buttons.append((label, False, lambda r=rev: self._restore_snapshot(r)))
         buttons.append((tr("Zamknij", "Close"), True, self._close_modal))
-        self._open_modal(
-            title=tr("Migawki zapisu", "Save snapshots"),
-            headline=tr("Wybierz kopię, do której chcesz wrócić", "Pick the copy to go back to"),
-            note=tr(
-                "Przywrócenie nadpisze obecny zapis na koncie.",
-                "Restoring overwrites the current save on the account.",
-            ),
-            buttons=buttons,
-            glyph="⧉",
-            accent=INFO,
+        self._queue_modal(
+            lambda: self._open_modal(
+                title=tr("Migawki zapisu", "Save snapshots"),
+                headline=tr("Wybierz kopię, do której chcesz wrócić", "Pick the copy to go back to"),
+                note=tr(
+                    "Przywrócenie nadpisze obecny zapis na koncie.",
+                    "Restoring overwrites the current save on the account.",
+                ),
+                buttons=buttons,
+                glyph="⧉",
+                accent=INFO,
+            )
         )
 
     def _restore_snapshot(self, rev: int) -> None:
