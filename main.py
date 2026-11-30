@@ -186,7 +186,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.13"
+GAME_VERSION = "2.3.14"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2527,27 +2527,33 @@ def download_update(
     return target
 
 
-def restore_backup(backup: Path, target: Path) -> None:
+def restore_backup(backup: Path, target: Path, copy_only: bool = False) -> None:
     """Przywraca stary .exe, gdy podmiana się nie udała.
 
     Najpierw próbujemy zmiany nazwy `Aurumfall.old.exe` z powrotem na
     `Aurumfall.exe`. Gdy antywirus trzyma ten plik (blokuje usunięcie i zmianę
     nazwy, ale zwykle pozwala czytać), ratujemy sytuację kopią - folder gry nigdy
     nie może zostać bez uruchamialnego pliku.
+
+    `copy_only` jest dla przypadku, gdy `.old` to właśnie uruchomiony plik:
+    zmiana nazwy działającego exe kończy proces (PyInstaller uznaje, że plik
+    zniknął), więc wtedy tylko kopiujemy i zostawiamy `.old` do sprzątnięcia.
     """
     if target.exists():
         return
-    for _ in range(4):
-        try:
-            os.replace(backup, target)
-            return
-        except OSError:
-            time.sleep(0.3)
+    if not copy_only:
+        for _ in range(4):
+            try:
+                os.replace(backup, target)
+                return
+            except OSError:
+                time.sleep(0.3)
     try:
         shutil.copy2(backup, target)
     except OSError:
         return
-    clear_path(backup)
+    if not copy_only:
+        clear_path(backup)
 
 
 def apply_update_inplace(new_exe: Path, target: Path) -> None:
@@ -2620,12 +2626,13 @@ def clean_update_leftovers() -> None:
     nazwa wraca z kopii `.old` — także wtedy, gdy gracz uruchomił właśnie ją.
     """
     exe = APP_DIR / "Aurumfall.exe"
+    backup = APP_DIR / "Aurumfall.old.exe"
     try:
         current = Path(sys.executable).resolve()
     except OSError:
         current = Path(sys.executable)
     if not exe.exists() and current.parent == APP_DIR:
-        restore_backup(APP_DIR / "Aurumfall.old.exe", exe)
+        restore_backup(backup, exe, copy_only=backup.resolve() == current)
     now = time.time()
     for path, min_age in (
         (APP_DIR / "Aurumfall.old.exe", 0.0),
