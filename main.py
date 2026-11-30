@@ -26,10 +26,10 @@ Co jest w grze:
     (serwer w sync_server/); na swoim PC logujesz sie raz, dalej token z zapisu
 
 Ekonomia:
-  * kazde ulepszenie drozeje o 15% za poziom (jednolita, przewidywalna krzywa)
-  * zwrot kosztu ulepszenia to ok. 2 min na starcie i ok. 10 min na koncu
-  * swiaty daja mnozniki x1 / x2 / x5 / x12 / x30 / x75 / x180 / x450
-  * rebirth: +10% dochodu za punkt, pierwszy punkt za 10 mln monet na koncie
+  * kazde ulepszenie drozeje o 18% za poziom, a kazdy kolejny tier kosztuje
+    ok. 1,25x wiecej za 1 monete/s (dlugi, rowny ogon zamiast skoku na koncu)
+  * swiaty daja mnozniki x1 / x2 / x4 / x7 / x12 / x20 / x32 / x50 / x75 / x110 / x160
+  * rebirth: +5% dochodu za punkt, pierwszy punkt za 25 mln monet na koncie
     (liczy sie aktualny balans, wiec wydawanie monet cofa tez pasek progresu)
 """
 
@@ -123,10 +123,10 @@ def load_image(name: str, cache: bool = True) -> tk.PhotoImage | None:
 
 BOOST_DURATION = 20.0
 BOOST_COOLDOWN = 120.0
-BOOST_MULTIPLIER = 5.0
+BOOST_MULTIPLIER = 3.0
 
-PRESTIGE_DIVISOR = 10_000_000.0
-PRESTIGE_BONUS = 0.10
+PRESTIGE_DIVISOR = 25_000_000.0
+PRESTIGE_BONUS = 0.05
 PRESTIGE_MAX_GAIN = 3  # maksymalnie tyle punktów za jedno życie
 
 # --- sklep prestiżu -------------------------------------------------------
@@ -134,39 +134,41 @@ PRESTIGE_MAX_GAIN = 3  # maksymalnie tyle punktów za jedno życie
 # rebirthcie. `prestige` to suma zdobytych punktów, a wydane punkty siedzą
 # w `prestige_spent`, więc bonus +10% i progi światów liczą się dalej od
 # sumy - kupno nie osłabia gracza, tylko zużywa punkty.
-PERK_GOLDEN_STEP = 0.12  # krótsza przerwa między złotymi monetami
-PERK_WORLD_STEP = 0.08   # zniżka na światy
+PERK_INCOME_STEP = 0.05  # „Żyła złota”: +5% całego dochodu za poziom
+PERK_CLICK_STEP = 0.20   # „Złote palce”: +20% wartości kliknięcia
+PERK_GOLDEN_STEP = 0.10  # krótsza przerwa między złotymi monetami
+PERK_WORLD_STEP = 0.06   # zniżka na światy
 
 # Klik daje też ułamek dochodu, więc trzymanie spacji nie rozwala ekonomii:
 # 30 kliknięć/s to najwyżej +60% tempa, a nie wielokrotność dochodu.
-CLICK_INCOME_SHARE = 0.02
+CLICK_INCOME_SHARE = 0.01
 
 # Kod twórcy: +10% do kliknięć na pierwsze 10 minut. Zniżka -10% w sklepie
 # dojdzie później — serwer trzyma bonus i zniżkę pod jedną wartością.
 CREATOR_TAP_BONUS = 0.10
 CREATOR_BONUS_SECONDS = 600.0
 
-ACHIEVEMENT_BONUS = 0.02
-QUEST_BONUS = 0.01
+ACHIEVEMENT_BONUS = 0.01
+QUEST_BONUS = 0.005
 
-OFFLINE_EFFICIENCY = 0.5
-OFFLINE_MAX_SECONDS = 4 * 3600
+OFFLINE_EFFICIENCY = 0.35
+OFFLINE_MAX_SECONDS = 2 * 3600
 
 TICK_MS = 80
 AUTOSAVE_MS = 3000
 
 # --- złota moneta na arenie ------------------------------------------------
 # Limit jest sztywny: maksymalnie jedna moneta na ~75 s i zawsze ulotna.
-GOLDEN_MIN_GAP = 75.0
-GOLDEN_MAX_GAP = 180.0
+GOLDEN_MIN_GAP = 110.0
+GOLDEN_MAX_GAP = 240.0
 GOLDEN_LIFETIME = 10.0
-GOLDEN_INCOME_MINUTES = 2.0
-GOLDEN_MULTIPLIER = 3.0
+GOLDEN_INCOME_MINUTES = 1.5
+GOLDEN_MULTIPLIER = 2.0
 GOLDEN_MULTIPLIER_SECONDS = 15.0
 
 # --- codzienna nagroda ----------------------------------------------------
 # Nagroda za dzień 1, 2, 3... w minutach dochodu; od 7. dnia zostaje 6 minut.
-DAILY_MINUTES: tuple[float, ...] = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0)
+DAILY_MINUTES: tuple[float, ...] = (0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 4.0)
 
 # --- codzienne questy -----------------------------------------------------
 DAILY_QUEST_COUNT = 3
@@ -186,8 +188,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.15"
-BUILD_DATE = "2026-11-29"
+GAME_VERSION = "2.3.16"
+BUILD_DATE = "2026-11-30"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -854,59 +856,59 @@ class Upgrade:
 
 
 
-# Wszystkie ulepszenia drozeja o 15% za poziom. Dzieki temu glebokie poziomy
-# sa o wiele tansze niz przy dawnych 24%, a placenie za kolejny poziom rosnie
-# liniowo w skali logarytmicznej (bez "sciany" w poznej grze).
+# Wszystkie ulepszenia drozeja o 18% za poziom. Kazdy kolejny tier jest tez
+# ok. 1,25x drozszy za 1 monete/s, wiec dochód rosnie rowno zamiast strzelac
+# w gore na ostatnich tierach (tam stara krzywa dawala 2 mln monet za 1 cps).
 UPGRADES: tuple[Upgrade, ...] = (
-    Upgrade("click", "Większy klik", "+1 moneta za kliknięcie", 10, 1.15, click=1,
+    Upgrade("click", "Większy klik", "+1 moneta za kliknięcie", 10, 1.18, click=1,
             en="Bigger click", en_desc="+1 coin per click"),
-    Upgrade("auto", "Autoklik", "+0,5 monety na sekundę", 60, 1.15, cps=0.5,
+    Upgrade("auto", "Autoklik", "+0,5 monety na sekundę", 60, 1.18, cps=0.5,
             en="Autoclicker", en_desc="+0.5 coins per second"),
-    Upgrade("double", "Podwójny klik", "+4 monety za kliknięcie", 150, 1.15, click=4,
+    Upgrade("double", "Podwójny klik", "+4 monety za kliknięcie", 150, 1.18, click=4,
             en="Double click", en_desc="+4 coins per click"),
-    Upgrade("mine", "Kopalnia", "+4 monety na sekundę", 800, 1.15, cps=4,
+    Upgrade("mine", "Kopalnia", "+4 monety na sekundę", 800, 1.18, cps=4,
             en="Mine", en_desc="+4 coins per second"),
-    Upgrade("factory", "Fabryka", "+25 monet na sekundę", 5_000, 1.15, cps=25,
+    Upgrade("factory", "Fabryka", "+25 monet na sekundę", 5_000, 1.18, cps=25,
             en="Factory", en_desc="+25 coins per second"),
-    Upgrade("bank", "Bank", "+12 za klik i +70 na sekundę", 20_000, 1.15, click=12, cps=70,
+    Upgrade("bank", "Bank", "+12 za klik i +70 na sekundę", 20_000, 1.18, click=12, cps=70,
             en="Bank", en_desc="+12 per click and +70 per second"),
-    Upgrade("exchange", "Giełda", "+40 za klik i +220 na sekundę", 80_000, 1.15, click=40, cps=220,
+    Upgrade("exchange", "Giełda", "+40 za klik i +220 na sekundę", 80_000, 1.18, click=40, cps=220,
             en="Stock exchange", en_desc="+40 per click and +220 per second"),
-    Upgrade("farm", "Kryptofarma", "+900 monet na sekundę", 400_000, 1.15, cps=900,
+    Upgrade("farm", "Kryptofarma", "+900 monet na sekundę", 400_000, 1.18, cps=900,
             en="Crypto farm", en_desc="+900 coins per second"),
-    Upgrade("server", "Serwerownia", "+5 tys. monet na sekundę", 2_500_000, 1.15, cps=5_000,
+    Upgrade("server", "Serwerownia", "+5 tys. monet na sekundę", 2_250_000, 1.18, cps=5_000,
             en="Server room", en_desc="+5k coins per second"),
-    Upgrade("port", "Port kosmiczny", "+28 tys. monet na sekundę", 16_800_000, 1.15, cps=28_000,
+    Upgrade("port", "Port kosmiczny", "+28 tys. monet na sekundę", 15_800_000, 1.18, cps=28_000,
             en="Spaceport", en_desc="+28k coins per second"),
-    Upgrade("printer", "Drukarnia", "+160 tys. monet na sekundę", 104_000_000, 1.15, cps=160_000,
+    Upgrade("printer", "Drukarnia", "+160 tys. monet na sekundę", 112_000_000, 1.18, cps=160_000,
             en="Mint", en_desc="+160k coins per second"),
-    Upgrade("fusion", "Fuzja", "+900 tys. monet na sekundę", 630_000_000, 1.15, cps=900_000,
+    Upgrade("fusion", "Fuzja", "+900 tys. monet na sekundę", 790_000_000, 1.18, cps=900_000,
             en="Fusion", en_desc="+900k coins per second"),
-    Upgrade("orbit", "Stacja orbitalna", "+5 mln monet na sekundę", 1_500_000_000, 1.15, cps=5_000_000,
+    Upgrade("orbit", "Stacja orbitalna", "+5 mln monet na sekundę", 5_500_000_000, 1.18, cps=5_000_000,
             en="Orbital station", en_desc="+5M coins per second"),
-    Upgrade("blackhole", "Czarna dziura", "+30 mln monet na sekundę", 6_000_000_000, 1.15, cps=30_000_000,
+    Upgrade("blackhole", "Czarna dziura", "+30 mln monet na sekundę", 41_000_000_000, 1.18, cps=30_000_000,
             en="Black hole", en_desc="+30M coins per second"),
-    Upgrade("universe", "Wszechświat", "+200 mln monet na sekundę", 25_000_000_000, 1.15, cps=200_000_000,
+    Upgrade("universe", "Wszechświat", "+200 mln monet na sekundę", 343_000_000_000, 1.18, cps=200_000_000,
             en="Universe", en_desc="+200M coins per second"),
-    Upgrade("constellation", "Gwiazdozbiór", "+1,2 mld monet na sekundę", 150_000_000_000, 1.15, cps=1_200_000_000,
+    Upgrade("constellation", "Gwiazdozbiór", "+1,2 mld monet na sekundę", 2_570_000_000_000, 1.18, cps=1_200_000_000,
             en="Constellation", en_desc="+1.2B coins per second"),
-    Upgrade("network", "Sieć galaktyczna", "+8 mld monet na sekundę", 900_000_000_000, 1.15, cps=8_000_000_000,
+    Upgrade("network", "Sieć galaktyczna", "+8 mld monet na sekundę", 21_500_000_000_000, 1.18, cps=8_000_000_000,
             en="Galactic network", en_desc="+8B coins per second"),
-    Upgrade("multiverse", "Multiwersum", "+60 mld monet na sekundę", 5_000_000_000_000, 1.15, cps=60_000_000_000,
+    Upgrade("multiverse", "Multiwersum", "+60 mld monet na sekundę", 201_000_000_000_000, 1.18, cps=60_000_000_000,
             en="Multiverse", en_desc="+60B coins per second"),
-    Upgrade("quantum", "Mennica kwantowa", "+400 mld monet na sekundę", 40_000_000_000_000, 1.15,
+    Upgrade("quantum", "Mennica kwantowa", "+400 mld monet na sekundę", 1_680_000_000_000_000, 1.18,
             cps=400_000_000_000,
             en="Quantum mint", en_desc="+400B coins per second"),
-    Upgrade("cathedral", "Złota katedra", "+2,5 bln monet na sekundę", 300_000_000_000_000, 1.15,
+    Upgrade("cathedral", "Złota katedra", "+2,5 bln monet na sekundę", 13_100_000_000_000_000, 1.18,
             cps=2_500_000_000_000,
             en="Golden cathedral", en_desc="+2.5T coins per second"),
-    Upgrade("starengine", "Silnik gwiezdny", "+15 bln monet na sekundę", 2_500_000_000_000_000, 1.15,
+    Upgrade("starengine", "Silnik gwiezdny", "+15 bln monet na sekundę", 98_200_000_000_000_000, 1.18,
             cps=15_000_000_000_000,
             en="Star engine", en_desc="+15T coins per second"),
-    Upgrade("photosphere", "Fotosfera", "+100 bln monet na sekundę", 2_000_000_000_000_000_000, 1.15,
+    Upgrade("photosphere", "Fotosfera", "+100 bln monet na sekundę", 819_000_000_000_000_000, 1.18,
             cps=100_000_000_000_000,
             en="Photosphere", en_desc="+100T coins per second"),
-    Upgrade("aurumcore", "Rdzeń Aurumfall", "+600 bln monet na sekundę", 1_500_000_000_000_000_000_000, 1.15,
+    Upgrade("aurumcore", "Rdzeń Aurumfall", "+600 bln monet na sekundę", 6_140_000_000_000_000_000, 1.18,
             cps=600_000_000_000_000,
             en="Aurumfall core", en_desc="+600T coins per second"),
 )
@@ -941,49 +943,49 @@ WORLDS: tuple[World, ...] = (
         en="Moon", en_desc="Silver dust and lower gravity.",
     ),
     World(
-        "mars", "Mars", "Rdzawe pustynie i czerwony pył.", 5.0, 250_000,
+        "mars", "Mars", "Rdzawe pustynie i czerwony pył.", 4.0, 250_000,
         "#e2703a", "#a3461f", "#7a2f12", "#ffb08a", "#8a3a1a", 0,
         en="Mars", en_desc="Rusty deserts and red dust.",
     ),
     World(
-        "saturn", "Saturn", "Pierścienie z lodu i światła.", 12.0, 5_000_000,
+        "saturn", "Saturn", "Pierścienie z lodu i światła.", 7.0, 5_000_000,
         "#9fd0ff", "#3b6ea8", "#2b5480", "#d6ecff", "#2f5a86", 1,
         en="Saturn", en_desc="Rings of ice and light.",
     ),
     World(
-        "galaxy", "Galaktyka", "Monety krążą jak gwiazdy.", 30.0, 350_000_000,
+        "galaxy", "Galaktyka", "Monety krążą jak gwiazdy.", 12.0, 350_000_000,
         "#c9a7ff", "#6a4bc4", "#4c3590", "#e6d6ff", "#553a9e", 3,
         en="Galaxy", en_desc="Coins orbit like stars.",
     ),
     World(
-        "nebula", "Mgławica", "Kolorowe gazy i młode gwiazdy.", 75.0, 9_000_000_000_000,
+        "nebula", "Mgławica", "Kolorowe gazy i młode gwiazdy.", 20.0, 9_000_000_000_000,
         "#7ef0d8", "#2f9c8a", "#1f6f63", "#d8fff6", "#2a8c7c", 6,
         en="Nebula", en_desc="Colorful gases and young stars.",
     ),
     World(
-        "quasar", "Kwazar", "Więcej światła niż w całej galaktyce.", 180.0, 10_000_000_000_000_000,
+        "quasar", "Kwazar", "Więcej światła niż w całej galaktyce.", 32.0, 10_000_000_000_000_000,
         "#cfe4ff", "#5b8ee8", "#3d6bc4", "#f2f8ff", "#4f7fd4", 9,
         en="Quasar", en_desc="More light than a whole galaxy.",
     ),
     World(
-        "void", "Pustka", "Kraniec mapy. Tu monety ważą najwięcej.", 450.0, 50_000_000_000_000_000,
+        "void", "Pustka", "Kraniec mapy. Tu monety ważą najwięcej.", 50.0, 50_000_000_000_000_000,
         "#7ff0a8", "#2f9c58", "#1f6f43", "#d8ffe6", "#2a8c53", 12,
         en="Void", en_desc="The edge of the map. Coins weigh the most here.",
     ),
     World(
-        "singularity", "Osobliwość", "Światło nie ma tu dokąd uciec.", 1100.0,
+        "singularity", "Osobliwość", "Światło nie ma tu dokąd uciec.", 75.0,
         2_000_000_000_000_000_000,
         "#ffd479", "#c98f1f", "#8a5f0f", "#fff0c2", "#a87418", 15,
         en="Singularity", en_desc="Light has nowhere left to run.",
     ),
     World(
-        "dream", "Sen", "Monety z mgły i wspomnień.", 2600.0,
+        "dream", "Sen", "Monety z mgły i wspomnień.", 110.0,
         8_000_000_000_000_000_000_000,
         "#b9a7ff", "#6a58c8", "#4b3d94", "#e8deff", "#5b49ae", 18,
         en="Dream", en_desc="Coins made of mist and memories.",
     ),
     World(
-        "aurum", "Aurumfall", "Ostatni świat — tu spada samo złoto.", 6000.0,
+        "aurum", "Aurumfall", "Ostatni świat — tu spada samo złoto.", 160.0,
         3_000_000_000_000_000_000_000_000,
         "#f5c542", "#b8860b", "#7a5a08", "#fff3c4", "#a8750a", 22,
         en="Aurumfall", en_desc="The last world — pure gold falls here.",
@@ -1012,31 +1014,73 @@ class Perk:
 
 PERKS: tuple[Perk, ...] = (
     Perk(
+        "income",
+        "Żyła złota",
+        "Cały dochód +5% za poziom (dochód, kliknięcia i nagrody)",
+        (4, 7, 11, 15),
+        en="Gold vein",
+        en_desc="All income +5% per level (income, clicks and rewards)",
+    ),
+    Perk(
         "headstart",
         "Zalążek",
-        "Nowe życie zaczynasz z 2 poziomami autoklika i 1 kopalni",
-        (3, 6, 12, 20),
+        "Nowe życie: +2 poziomy autoklika i +1 kopalni za poziom",
+        (3, 6, 10, 15),
         en="Head start",
-        en_desc="Each new life starts with 2 autoclicker and 1 mine level",
+        en_desc="Each new life: +2 autoclicker and +1 mine levels",
+    ),
+    Perk(
+        "clicks",
+        "Złote palce",
+        "Kliknięcia dają +20% za poziom",
+        (2, 3, 5, 8),
+        en="Golden fingers",
+        en_desc="Clicks give +20% per level",
     ),
     Perk(
         "goldcoin",
         "Złoty magnes",
-        "Złota moneta pojawia się o 12% częściej",
-        (2, 4, 7, 11),
+        "Złota moneta pojawia się o 10% szybciej za poziom",
+        (2, 4, 6, 9),
         en="Gold magnet",
-        en_desc="Golden coins show up 12% more often",
+        en_desc="Golden coins appear 10% sooner per level",
     ),
     Perk(
         "cheapworlds",
         "Targowanie",
-        "Światy kosztują o 8% mniej",
-        (3, 6, 10, 16),
+        "Światy kosztują o 6% mniej za poziom",
+        (3, 5, 8, 11),
         en="Bargaining",
-        en_desc="Worlds cost 8% less",
+        en_desc="Worlds cost 6% less per level",
     ),
 )
 PERK_BY_ID = {perk.id: perk for perk in PERKS}
+
+
+def perk_effect(perk_id: str, level: int) -> str:
+    """Co daje dany poziom sklepu prestiżu - sklep pokazuje stan i podgląd."""
+    level = max(0, level)
+    def percent(step: float) -> int:
+        return round(step * level * 100)
+
+    if perk_id == "income":
+        return tr(f"dochód +{percent(PERK_INCOME_STEP)}%",
+                  f"income +{percent(PERK_INCOME_STEP)}%")
+    if perk_id == "headstart":
+        if level == 0:
+            return tr("start bez bonusu", "no head start")
+        return tr(f"start: +{2 * level} autoklika i +{level} kopalni",
+                  f"start: +{2 * level} autoclicker and +{level} mine")
+    if perk_id == "clicks":
+        return tr(f"kliknięcia +{percent(PERK_CLICK_STEP)}%",
+                  f"clicks +{percent(PERK_CLICK_STEP)}%")
+    if perk_id == "goldcoin":
+        return tr(f"przerwa między monetami -{percent(PERK_GOLDEN_STEP)}%",
+                  f"coin gap -{percent(PERK_GOLDEN_STEP)}%")
+    if perk_id == "cheapworlds":
+        return tr(f"cena światów -{percent(PERK_WORLD_STEP)}%",
+                  f"world price -{percent(PERK_WORLD_STEP)}%")
+    return ""
 
 
 @dataclass(frozen=True)
@@ -1185,6 +1229,14 @@ class GameState:
         """Punkty prestiżu, które zostały do wydania w sklepie."""
         return max(0, int(self.prestige) - int(self.prestige_spent))
 
+    def perk_multiplier(self) -> float:
+        """Dochód z „Żyły złotej”: +5% za każdy kupiony poziom."""
+        return 1.0 + PERK_INCOME_STEP * self.perk_level("income")
+
+    def click_perk_multiplier(self) -> float:
+        """Wartość kliknięcia ze „Złotych palców”: +20% za poziom."""
+        return 1.0 + PERK_CLICK_STEP * self.perk_level("clicks")
+
     def perk_cost(self, perk: Perk) -> int:
         return perk.cost(self.perk_level(perk.id))
 
@@ -1288,6 +1340,7 @@ class GameState:
             * self.achievement_multiplier()
             * self.quest_multiplier()
             * self.world_multiplier()
+            * self.perk_multiplier()
         )
 
     def boost_active(self) -> bool:
@@ -1312,6 +1365,7 @@ class GameState:
             * self.golden_bonus()
             * self.event_multiplier()
             * self.creator_bonus()
+            * self.click_perk_multiplier()
         )
 
     def income(self) -> float:
@@ -1990,7 +2044,7 @@ def parse_state(raw: object) -> GameState:
         for upgrade in UPGRADES:
             level = levels.get(upgrade.id)
             if is_count(level):
-                # absurdalny poziom z ręcznie zmienionego pliku wywalał koszty (1.15**1e18)
+                # absurdalny poziom z ręcznie zmienionego pliku wywalał koszty (1.18**1e18)
                 state.levels[upgrade.id] = min(MAX_LEVEL, int(level))
 
     achievements = raw.get("achievements")
@@ -7269,26 +7323,28 @@ class ClickerApp:
         ).pack(anchor="w")
         note = tk.Label(
             body, text="", font=(FONT, 9), fg=TEXT_DIM, bg=PANEL,
-            justify="left", wraplength=430,
+            justify="left", wraplength=440,
         )
         note.pack(anchor="w", pady=(6, 14))
 
-        widgets: dict[str, tuple[tk.Label, tk.Button]] = {}
+        widgets: dict[str, tuple[tk.Label, tk.Button, tk.Label]] = {}
 
         def paint() -> None:
             set_text(
                 note,
                 tr(
                     f"Masz {self.state.prestige_available()} pkt do wydania"
-                    f" (zdobyte {self.state.prestige}). Kupione poziomy zostają po rebirthcie"
-                    " i nie zmniejszają bonusu +10% za punkt.",
+                    f" (zdobyte {self.state.prestige}). Kupione poziomy zostają po"
+                    f" rebirthcie, a wydane punkty nie zmniejszają bonusu"
+                    f" +{round(PRESTIGE_BONUS * 100)}% za punkt.",
                     f"{self.state.prestige_available()} points to spend"
-                    f" ({self.state.prestige} earned). Bought levels survive rebirth"
-                    " and do not lower the +10% bonus per point.",
+                    f" ({self.state.prestige} earned). Bought levels survive rebirth,"
+                    f" and spent points do not lower the"
+                    f" +{round(PRESTIGE_BONUS * 100)}% bonus per point.",
                 ),
             )
             for perk in PERKS:
-                status, button = widgets[perk.id]
+                status, button, effect = widgets[perk.id]
                 level = self.state.perk_level(perk.id)
                 dots = "●" * level + "○" * (len(perk.costs) - level)
                 set_text(
@@ -7300,9 +7356,25 @@ class ClickerApp:
                 )
                 cost = self.state.perk_cost(perk)
                 if cost <= 0:
+                    set_text(
+                        effect,
+                        tr(
+                            f"teraz: {perk_effect(perk.id, level)} — maksimum",
+                            f"now: {perk_effect(perk.id, level)} — max",
+                        ),
+                    )
                     set_text(button, tr("Maksimum", "Max"))
                     button.configure(state="disabled")
                     continue
+                set_text(
+                    effect,
+                    tr(
+                        f"teraz: {perk_effect(perk.id, level)}"
+                        f"   →   po kupnie: {perk_effect(perk.id, level + 1)}",
+                        f"now: {perk_effect(perk.id, level)}"
+                        f"   →   after: {perk_effect(perk.id, level + 1)}",
+                    ),
+                )
                 set_text(button, tr(f"{cost} pkt", f"{cost} pts"))
                 button.configure(
                     state="normal" if self.state.prestige_available() >= cost else "disabled"
@@ -7336,15 +7408,20 @@ class ClickerApp:
             ).grid(row=0, column=0, sticky="w", padx=(12, 8), pady=(9, 0))
             tk.Label(
                 card, text=loc(perk.desc, perk.en_desc), font=(FONT, 9),
-                fg=MUTED, bg=CHIP_BG, anchor="w",
+                fg=MUTED, bg=CHIP_BG, anchor="w", justify="left", wraplength=330,
             ).grid(row=1, column=0, sticky="w", padx=(12, 8))
+            effect = tk.Label(
+                card, text="", font=(FONT, 9), fg=TEXT, bg=CHIP_BG,
+                anchor="w", justify="left", wraplength=330,
+            )
+            effect.grid(row=2, column=0, sticky="w", padx=(12, 8), pady=(3, 0))
             status = tk.Label(
                 card, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, anchor="w"
             )
-            status.grid(row=2, column=0, sticky="w", padx=(12, 8), pady=(2, 10))
+            status.grid(row=3, column=0, sticky="w", padx=(12, 8), pady=(2, 10))
             button = self._button(card, "", lambda p=perk: buy(p), fg=INFO)
-            button.grid(row=0, column=1, rowspan=3, padx=(8, 12), pady=8)
-            widgets[perk.id] = (status, button)
+            button.grid(row=0, column=1, rowspan=4, padx=(8, 12), pady=8)
+            widgets[perk.id] = (status, button, effect)
 
         paint()
         self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
