@@ -12,9 +12,9 @@ Co jest w grze:
   * szal klikania: x5 dochodu na 20 s, co 2 minuty
   * rebirth (prestiz) z paskiem i dokladnym licznikiem do kolejnego punktu
   * rebirth cofa swiaty: po odrodzeniu znow odblokowujesz je w nowym zyciu
-  * 18 questow: nagroda w monetach i +1% dochodu na zawsze za kazdy
-  * 22 osiagniec, kazde odblokowane daje +2% dochodu
-  * dochod offline (50% wydajnosci przez maksymalnie 4 h)
+  * 18 questow: nagroda w monetach i +0,5% dochodu na zawsze za kazdy
+  * 22 osiagniec, kazde odblokowane daje +1% dochodu
+  * dochod offline (35% wydajnosci przez maksymalnie 2 h)
   * zakladki: ulepszenia, swiaty, questy, osiagniecia, statystyki, ustawienia
   * gra startuje na pelnym ekranie (F11 albo Esc przelacza tryb okienkowy)
   * grafiki (logo, tla swiatow, tapeta) leza w katalogu assets (Tk czyta PNG sam)
@@ -132,7 +132,7 @@ PRESTIGE_MAX_GAIN = 3  # maksymalnie tyle punktów za jedno życie
 # --- sklep prestiżu -------------------------------------------------------
 # Punkty prestiżu są walutą: kupują trwałe ulepszenia, które zostają po
 # rebirthcie. `prestige` to suma zdobytych punktów, a wydane punkty siedzą
-# w `prestige_spent`, więc bonus +10% i progi światów liczą się dalej od
+# w `prestige_spent`, więc bonus +5% i progi światów liczą się dalej od
 # sumy - kupno nie osłabia gracza, tylko zużywa punkty.
 PERK_INCOME_STEP = 0.05  # „Żyła złota”: +5% całego dochodu za poziom
 PERK_CLICK_STEP = 0.20   # „Złote palce”: +20% wartości kliknięcia
@@ -1254,7 +1254,7 @@ class GameState:
         return max(0.4, 1.0 - PERK_GOLDEN_STEP * self.perk_level("goldcoin"))
 
     def world_discount(self) -> float:
-        """Zniżka na światy ze sklepu prestiżu (maksymalnie -32%)."""
+        """Zniżka na światy ze sklepu prestiżu (maksymalnie -24%)."""
         return max(0.5, 1.0 - PERK_WORLD_STEP * self.perk_level("cheapworlds"))
 
     def world_price(self, world: World) -> float:
