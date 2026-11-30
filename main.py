@@ -188,7 +188,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.16"
+GAME_VERSION = "2.3.17"
 BUILD_DATE = "2026-11-30"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -1688,7 +1688,7 @@ def fmt(value: float) -> str:
     if not math.isfinite(value):
         return "0"  # uszkodzony zapis nie może wypisać w grze "nan"
     pretty = LANG == "pl"
-    if value < 1000:
+    if value < 999.5:
         if abs(value - round(value)) < 0.05:
             return str(int(round(value)))
         text = f"{value:.1f}"
@@ -2197,14 +2197,15 @@ def save_state(state: GameState) -> None:
         # token urządzenia zostaje na tym PC - do chmury leci sam postęp
         data["account"] = dict(state.account)
     payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    if payload == LAST_SAVED_BYTES:
-        return  # nic się nie zmieniło - autozapis nie zaśmieca historii kopii
-    rotate_save_backup()
-    try:
-        SAVE_FILE.write_bytes(payload)
-        LAST_SAVED_BYTES = payload
-    except OSError:
-        pass  # brak zapisu nie powinien przewracac gry
+    if payload != LAST_SAVED_BYTES:
+        rotate_save_backup()
+        try:
+            SAVE_FILE.write_bytes(payload)
+            LAST_SAVED_BYTES = payload
+        except OSError:
+            pass  # brak zapisu nie powinien przewracac gry
+    # Postęp idzie na dysk przy każdym zapisie - inaczej plik ratunkowy zamarzał
+    # na stanie z pierwszej sekundy sesji, bo ustawienia zwykle się nie zmieniają.
     write_progress(state)
 
 
