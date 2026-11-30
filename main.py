@@ -42,6 +42,7 @@ import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -185,7 +186,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.12"
+GAME_VERSION = "2.3.13"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -2526,6 +2527,29 @@ def download_update(
     return target
 
 
+def restore_backup(backup: Path, target: Path) -> None:
+    """Przywraca stary .exe, gdy podmiana się nie udała.
+
+    Najpierw próbujemy zmiany nazwy `Aurumfall.old.exe` z powrotem na
+    `Aurumfall.exe`. Gdy antywirus trzyma ten plik (blokuje usunięcie i zmianę
+    nazwy, ale zwykle pozwala czytać), ratujemy sytuację kopią - folder gry nigdy
+    nie może zostać bez uruchamialnego pliku.
+    """
+    if target.exists():
+        return
+    for _ in range(4):
+        try:
+            os.replace(backup, target)
+            return
+        except OSError:
+            time.sleep(0.3)
+    try:
+        shutil.copy2(backup, target)
+    except OSError:
+        return
+    clear_path(backup)
+
+
 def apply_update_inplace(new_exe: Path, target: Path) -> None:
     """Podmienia .exe bez żadnego skryptu .bat.
 
@@ -2541,11 +2565,7 @@ def apply_update_inplace(new_exe: Path, target: Path) -> None:
     try:
         move_with_retry(new_exe, target, attempts=6, delay=0.3)
     except OSError:
-        try:
-            if not target.exists():
-                os.replace(backup, target)
-        except OSError:
-            pass
+        restore_backup(backup, target)
         raise
 
 
@@ -2594,7 +2614,18 @@ def update_wait_pid() -> int:
 
 
 def clean_update_leftovers() -> None:
-    """Kasuje pliki po aktualizacji: stary `.old`, resztki `.new` i stary `.bat`."""
+    """Kasuje pliki po aktualizacji: stary `.old`, resztki `.new` i stary `.bat`.
+
+    Gdy zabraknie `Aurumfall.exe` (np. po nieudanym przywróceniu przy podmianie),
+    nazwa wraca z kopii `.old` — także wtedy, gdy gracz uruchomił właśnie ją.
+    """
+    exe = APP_DIR / "Aurumfall.exe"
+    try:
+        current = Path(sys.executable).resolve()
+    except OSError:
+        current = Path(sys.executable)
+    if not exe.exists() and current.parent == APP_DIR:
+        restore_backup(APP_DIR / "Aurumfall.old.exe", exe)
     now = time.time()
     for path, min_age in (
         (APP_DIR / "Aurumfall.old.exe", 0.0),
@@ -7036,13 +7067,18 @@ class ClickerApp:
             apply_update_inplace(new_exe, target)
         except OSError as exc:
             self._update_busy = False
-            self._set_update_status(
-                tr(
-                    f"Nie udało się podmienić pliku: {exc} — pobierz nową wersję ręcznie",
-                    f"Could not replace the file: {exc} — download the new version manually",
-                ),
-                DANGER,
-            )
+            backup = target.with_name("Aurumfall.old.exe")
+            if not target.exists() and backup.exists():
+                message = tr(
+                    f"Nie udało się podmienić pliku: {exc} — uruchom Aurumfall.old.exe z folderu gry",
+                    f"Could not replace the file: {exc} — run Aurumfall.old.exe from the game folder",
+                )
+            else:
+                message = tr(
+                    f"Nie udało się podmienić pliku: {exc} — gra działa dalej na starej wersji, spróbuj ponownie za chwilę",
+                    f"Could not replace the file: {exc} — the game keeps running on the old version, try again in a moment",
+                )
+            self._set_update_status(message, DANGER)
             self._toast(tr("Aktualizacja nie udała się", "The update failed"))
             return
         try:
