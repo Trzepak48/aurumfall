@@ -186,7 +186,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.14"
+GAME_VERSION = "2.3.15"
 BUILD_DATE = "2026-11-29"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -1723,18 +1723,34 @@ def lighten(color: str, amount: float) -> str:
 # ------------------------------------------------------------- koszty ---
 
 
+# Poziom wyższy niż to nie zdarza się w grze, a chroni koszty przed przepełnieniem.
+MAX_LEVEL = 1_000_000
+# Cena "nie do zapłacenia" - potęgi w kosztach nasycają się tutaj zamiast rzucać OverflowError.
+COST_LIMIT = 1e300
+
+
+def safe_pow(growth: float, exponent: float) -> float:
+    """`growth**exponent` bez wyjątku przy przepełnieniu (koszty nasycają się)."""
+    try:
+        value = growth**exponent
+    except OverflowError:
+        return COST_LIMIT
+    return value if math.isfinite(value) else COST_LIMIT
+
+
 def upgrade_cost(upgrade: Upgrade, level: int) -> float:
-    return upgrade.base * upgrade.growth**level
+    return min(COST_LIMIT, upgrade.base * safe_pow(upgrade.growth, level))
 
 
 def bulk_cost(upgrade: Upgrade, level: int, count: int) -> int:
     if count <= 0:
         return 0
     growth = upgrade.growth
-    first = upgrade.base * growth**level
+    first = upgrade_cost(upgrade, level)
     if count == 1:
         return round(first)
-    return round(first * (growth**count - 1) / (growth - 1))
+    total = first * (safe_pow(growth, count) - 1) / (growth - 1)
+    return round(min(COST_LIMIT, total))
 
 
 def affordable_count(upgrade: Upgrade, level: int, coins: float) -> int:
@@ -1869,6 +1885,20 @@ def load_state() -> GameState:
     return base
 
 
+def is_count(value: object) -> bool:
+    """Liczba całkowita z zapisu: skończona i nieujemna.
+
+    `json` przyjmuje `Infinity`/`1e400`, a `int(inf)` rzuca OverflowError — taki
+    plik wywracał całą grę przy starcie, zamiast zostać zignorowany.
+    """
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    )
+
+
 def parse_state(raw: object) -> GameState:
     """Zamienia słownik zapisu (z pliku albo z serwera kont) w stan gry."""
     state = GameState()
@@ -1890,7 +1920,7 @@ def parse_state(raw: object) -> GameState:
 
     for attr in ("clicks", "purchases", "prestige", "prestige_spent", "boost_uses"):
         value = raw.get(attr)
-        if isinstance(value, (int, float)) and value >= 0:
+        if is_count(value):
             setattr(state, attr, int(value))
 
     for attr in (
@@ -1902,7 +1932,7 @@ def parse_state(raw: object) -> GameState:
         "onboard",
     ):
         value = raw.get(attr)
-        if isinstance(value, (int, float)) and value >= 0:
+        if is_count(value):
             setattr(state, attr, int(value))
 
     golden_until = raw.get("golden_until")
@@ -1959,8 +1989,9 @@ def parse_state(raw: object) -> GameState:
     if isinstance(levels, dict):
         for upgrade in UPGRADES:
             level = levels.get(upgrade.id)
-            if isinstance(level, (int, float)) and level >= 0:
-                state.levels[upgrade.id] = int(level)
+            if is_count(level):
+                # absurdalny poziom z ręcznie zmienionego pliku wywalał koszty (1.15**1e18)
+                state.levels[upgrade.id] = min(MAX_LEVEL, int(level))
 
     achievements = raw.get("achievements")
     if isinstance(achievements, list):
@@ -1979,11 +2010,11 @@ def parse_state(raw: object) -> GameState:
     if isinstance(perks, dict):
         for perk in PERKS:
             value = perks.get(perk.id)
-            if isinstance(value, (int, float)) and value >= 0:
+            if is_count(value):
                 state.perks[perk.id] = min(len(perk.costs), int(value))
 
     event_key = raw.get("event_key")
-    if isinstance(event_key, (int, float)) and event_key >= 0:
+    if is_count(event_key):
         state.event_key = int(event_key)
     event_base = raw.get("event_base")
     if isinstance(event_base, dict):
