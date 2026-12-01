@@ -2956,7 +2956,7 @@ class CoinButton(tk.Canvas):
         tag = "coin"
 
         # 1. miękka poświata wokół monety (cztery coraz ciaśniejsze pierścienie)
-        for index, spread in enumerate((0.34, 0.23, 0.13, 0.055)):
+        for index, spread in enumerate((0.22, 0.15, 0.09, 0.04)):
             glow = r * (1.0 + spread)
             self.create_oval(
                 cx - glow, cy - glow, cx + glow, cy + glow,
