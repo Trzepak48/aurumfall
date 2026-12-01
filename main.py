@@ -188,7 +188,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.20"
+GAME_VERSION = "2.3.21"
 BUILD_DATE = "2026-12-01"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -527,6 +527,9 @@ class Audio:
         self._world = "earth"
         self._pending_world = ""
         self._ready_world: str | None = None
+        self._volume_reload = False
+        self._sfx_job: threading.Thread | None = None
+        self._raw_sfx: dict[str, list[float]] = {}
         self._lock = threading.Lock()
         self._prepare_files()
         self.sync()
@@ -609,8 +612,14 @@ class Audio:
         with self._lock:
             ready = self._ready_world
             self._ready_world = None
+            reload_track = self._volume_reload
+            self._volume_reload = False
         if ready:
             self._apply_world_track(ready)
+        if reload_track and not self._closed and self.settings.get("music"):
+            # nowa głośność jest już w pliku — wznawiamy muzykę z pętli Tk
+            self._music_open = False
+            self._start_music()
 
     def _apply_world_track(self, world_id: str) -> None:
         """Podmienia utwór w odtwarzaczu; przy błędzie wraca poprzedni."""
@@ -660,32 +669,46 @@ class Audio:
         """
         version_file = AUDIO_DIR / "sfx.version"
         level_file = AUDIO_DIR / "sfx.level"
-        try:
-            stored_version = int(version_file.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            stored_version = -1
-        try:
-            stored_level = int(level_file.read_text(encoding="utf-8").strip())
-        except (OSError, ValueError):
-            stored_level = -1
-        rebuild = stored_version != SFX_VERSION or stored_level != self._sfx_level
-
-        for name, samples in _build_sfx().items():
-            path = AUDIO_DIR / f"{name}.wav"
-            self.sfx[name] = path
-            if path.is_file() and not rebuild:
-                continue
+        while not self._closed:
+            level = self._sfx_level
             try:
-                _write_wav(path, _normalize(samples, self._sfx_peak()))
-            except OSError:
-                pass
-
-        if rebuild:
+                stored_version = int(version_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                stored_version = -1
             try:
-                version_file.write_text(str(SFX_VERSION), encoding="utf-8")
-                level_file.write_text(str(self._sfx_level), encoding="utf-8")
-            except OSError:
-                pass
+                stored_level = int(level_file.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                stored_level = -1
+            rebuild = stored_version != SFX_VERSION or stored_level != level
+            peak = max(0.0, 0.85 * level / 100.0)
+            if not self._raw_sfx:
+                # generowanie tonów to najdroższa część — raz na proces
+                self._raw_sfx = _build_sfx()
+
+            for name, samples in self._raw_sfx.items():
+                path = AUDIO_DIR / f"{name}.wav"
+                self.sfx[name] = path
+                if path.is_file() and not rebuild:
+                    continue
+                # zapis do pliku tymczasowego i podmiana: nikt nie odtworzy połówki
+                temp = path.with_name(f"{name}.part")
+                try:
+                    _write_wav(temp, _normalize(samples, max(peak, 0.0001)))
+                    os.replace(temp, path)
+                except OSError:
+                    try:
+                        temp.unlink()
+                    except OSError:
+                        pass
+
+            if rebuild:
+                try:
+                    version_file.write_text(str(SFX_VERSION), encoding="utf-8")
+                    level_file.write_text(str(level), encoding="utf-8")
+                except OSError:
+                    pass
+            if level == self._sfx_level:
+                break
 
     def set_sfx_level(self, level: int) -> None:
         """Głośność efektów: przepisuje pliki .wav ciszej albo głośniej."""
@@ -693,7 +716,12 @@ class Audio:
         if level == self._sfx_level:
             return
         self._sfx_level = level
-        self._write_sfx()
+        if self._closed:
+            return
+        # przepisywanie dziesięciu plików WAV trwa — robimy je w tle
+        if self._sfx_job is None or not self._sfx_job.is_alive():
+            self._sfx_job = threading.Thread(target=self._write_sfx, daemon=True)
+            self._sfx_job.start()
 
     # --- MCI ---
 
@@ -767,23 +795,33 @@ class Audio:
         if level == self._level:
             return
         self._level = level
-        if self._mci_ok and self.music_mp3 is not None:
+        if self._mci_ok:
+            # dotyczy też WAV otwartego przez MCI — zero przepisywania, zero przerwy
             self._apply_volume()
             return
-        self._cancel_loop()
-        if self._mci_ok:
-            self._mci(f"close {self._alias}")
-            self._mci_ok = False
-            self._music_open = False
-        elif self._music_open and winsound is not None:
-            winsound.PlaySound(None, 0)
-            self._music_open = False
-        if self.music_path is not None:
-            try:
-                _write_wav(self.music_path, self._music_samples(world=self._world))
-            except OSError:
-                pass
-        self.sync()
+        if self._closed or not self.settings.get("music"):
+            # muzyka wyłączona: nie ma czego przepisywać (a generowanie utworu
+            # w Pythonie trzyma GIL i zamrażało grę na pół sekundy)
+            return
+        # Zostaje tylko winsound, który zna głośność wyłącznie z pliku. Muzykę
+        # zatrzymujemy od razu, a megabajt WAV zapisujemy w wątku, żeby zmiana
+        # suwaka nie zamrażała gry na czas zapisu.
+        self._stop_music()
+        threading.Thread(target=self._rebuild_track, daemon=True).start()
+
+    def _rebuild_track(self) -> None:
+        """Wątek roboczy: zapisuje utwór w nowej głośności (bez MCI)."""
+        path = self.music_path
+        if self._closed or path is None:
+            return
+        try:
+            _write_wav(path, self._music_samples(world=self._world))
+        except OSError:
+            return
+        if self._closed:
+            return
+        with self._lock:
+            self._volume_reload = True
 
     def _apply_volume(self) -> None:
         if self._mci_ok:
@@ -4463,6 +4501,8 @@ class ClickerApp:
         self._celebration: WorldCelebration | None = None
         self._space_held = False
         self._palette_id: str | None = None
+        self._panel_frames: list[int] = []
+        self._title_art: tk.PhotoImage | None = None
         self._banner_item: int | None = None
         self._banner_art: tk.PhotoImage | None = None
         self._logo_art: tk.PhotoImage | None = None
@@ -5537,11 +5577,14 @@ class ClickerApp:
         self._shop.place(
             x=content_x + arena_w + 32, y=panel_top, width=shop_w, height=panel_h
         )
+        # cień i złota krawędź pod panelami: płyty odcinają się od rozgwieżdżonego tła
+        self._draw_panel_frame(0, content_x, panel_top, arena_w, panel_h)
+        self._draw_panel_frame(1, content_x + arena_w + 32, panel_top, shop_w, panel_h)
 
         if self._logo_item is not None:
             self.backdrop.coords(self._logo_item, content_x + 18, 6)
-        self.backdrop.coords(self._title_item, content_x + 136, 12)
-        self.backdrop.coords(self._subtitle_item, content_x + 138, 60)
+        self.backdrop.coords(self._title_item, content_x + 136, 10)
+        self.backdrop.coords(self._subtitle_item, content_x + 138, 66)
         self.backdrop.coords(self._chip_text, content_x + content_w - 24, 48)
         self.backdrop.coords(self._header_line, content_x, 112, content_x + content_w, 112)
         self.backdrop.coords(self._footer_left, content_x + 24, height - 16)
@@ -5554,6 +5597,20 @@ class ClickerApp:
         current = getattr(self, "_current_tab", None)
         if current is not None:
             self._move_underline(current)
+
+    def _draw_panel_frame(self, slot: int, x: int, y: int, width: int, height: int) -> None:
+        """Miękki cień pod panelem i cienka złota krawędź wokół niego."""
+        while len(self._panel_frames) < (slot + 1) * 2:
+            self._panel_frames.append(
+                self.backdrop.create_rectangle(0, 0, 0, 0, fill="#05080f", outline="")
+            )
+        shadow = self._panel_frames[slot * 2]
+        edge = self._panel_frames[slot * 2 + 1]
+        self.backdrop.coords(shadow, x + 6, y + 8, x + width + 8, y + height + 10)
+        self.backdrop.coords(edge, x - 1, y - 1, x + width + 1, y + height + 1)
+        self.backdrop.itemconfigure(
+            edge, fill="", outline=mix(LINE, GOLD, 0.30), width=1
+        )
 
     def _apply_world_background(self, world_id: str) -> None:
         """Tapeta w tle zależy od świata: assets/bg_<id>.png (fallback: bg.png)."""
@@ -5601,15 +5658,20 @@ class ClickerApp:
                 16, 8, image=self._logo_art, anchor="nw", tags="ui"
             )
 
-        # cień pod tytułem - napis przestaje być płaską naklejką na tle
-        self.backdrop.create_text(
-            138, 16, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
-            fill="#05080f", tags="ui",
-        )
-        self._title_item = self.backdrop.create_text(
-            136, 12, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
-            fill=GOLD_SOFT, tags="ui",
-        )
+        # tytuł jako złoty wordmark (gradient + poświata); zwykły tekst tylko w razie braku pliku
+        self._title_art = load_image("wordmark.png")
+        self._title_item = None
+        if self._title_art is not None:
+            if self._title_art.width() > 300:
+                self._title_art = self._title_art.subsample(2, 2)
+            self._title_item = self.backdrop.create_image(
+                136, 10, image=self._title_art, anchor="nw", tags="ui"
+            )
+        else:
+            self._title_item = self.backdrop.create_text(
+                136, 12, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
+                fill=GOLD_SOFT, tags="ui",
+            )
         self._subtitle_item = self.backdrop.create_text(
             138, 60,
             text=tr(
@@ -5902,19 +5964,24 @@ class ClickerApp:
             disabledforeground="#5c6784",
             relief="flat",
             bd=0,
-            highlightthickness=0,
+            highlightthickness=1,
+            highlightbackground=mix(LINE, GOLD, 0.18),
             cursor="hand2",
             padx=8,
             pady=7,
         )
-        # delikatne rozjaśnienie pod kursorem - przycisk "żyje" także poza shopem
-        button.bind(
-            "<Enter>",
-            lambda _event: button.configure(bg=BUTTON_BG_ACTIVE)
-            if str(button.cget("state")) == "normal"
-            else None,
-        )
-        button.bind("<Leave>", lambda _event: button.configure(bg=BUTTON_BG))
+
+        # szkło: rozjaśnienie i złota krawędź pod kursorem
+        def hover(active: bool) -> None:
+            if str(button.cget("state")) != "normal":
+                return
+            button.configure(
+                bg=BUTTON_BG_ACTIVE if active else BUTTON_BG,
+                highlightbackground=mix(LINE, GOLD, 0.55) if active else mix(LINE, GOLD, 0.18),
+            )
+
+        button.bind("<Enter>", lambda _event: hover(True))
+        button.bind("<Leave>", lambda _event: hover(False))
         return button
 
     def _build_shop(self) -> None:

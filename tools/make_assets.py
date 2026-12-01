@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
@@ -446,6 +446,84 @@ def write_logo() -> None:
     print(f"logo.png  {logo.size[0]}x{logo.size[1]}  {target.stat().st_size / 1024:.1f} KB")
 
 
+# ------------------------------------------------------------- wordmark ---
+
+WORDMARK_TEXT = "Aurumfall"
+WORDMARK_W, WORDMARK_H = 480, 104  # rysowane w 2x, w grze pokazywane w połowie
+
+
+def _wordmark_font(size: int) -> ImageFont.FreeTypeFont:
+    """Najładniejsza dostępna gruba czcionka systemowa (tylko przy generowaniu)."""
+    for name in ("seguisb.ttf", "segoeuib.ttf", "bahnschrift.ttf", "arialbd.ttf"):
+        path = Path("C:/Windows/Fonts") / name
+        if path.is_file():
+            try:
+                return ImageFont.truetype(str(path), size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def build_wordmark() -> Image.Image:
+    """Złoty napis „Aurumfall”: rozstrzelone litery, gradient miodu, poświata i cień."""
+    width, height = WORDMARK_W * 2, WORDMARK_H * 2
+    font = _wordmark_font(int(height * 0.80))
+    spacing = int(height * 0.05)
+
+    mask = Image.new("L", (width, height), 0)
+    draw = ImageDraw.Draw(mask)
+    widths = []
+    for char in WORDMARK_TEXT:
+        left, _top, right, _bottom = font.getbbox(char)
+        widths.append(right - left)
+    total = sum(widths) + spacing * (len(WORDMARK_TEXT) - 1)
+    x = (width - total) / 2
+    baseline = height * 0.76
+    for char, advance in zip(WORDMARK_TEXT, widths):
+        draw.text((x, baseline), char, font=font, fill=255, anchor="lm")
+        x += advance + spacing
+    mask = mask.filter(ImageFilter.GaussianBlur(0.7))
+
+    # gradient: jasny miód u góry, głębokie złoto u dołu
+    pixels = np.asarray(mask, dtype=np.float32) / 255.0
+    top = np.array([255, 246, 206], dtype=np.float32)
+    bottom = np.array([206, 138, 30], dtype=np.float32)
+    ramp = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+    grad = top[None, None, :] * (1 - ramp) + bottom[None, None, :] * ramp
+    grad = np.repeat(grad, width, axis=1)
+    body = Image.fromarray(np.clip(grad, 0, 255).astype(np.uint8), "RGB")
+
+    out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    # cień pod literami
+    shadow_mask = np.asarray(
+        mask.filter(ImageFilter.GaussianBlur(height * 0.035)), dtype=np.float32
+    ) * 0.55
+    shadow = Image.new("RGBA", (width, height), (2, 5, 11, 255))
+    shadow.putalpha(Image.fromarray((shadow_mask).astype(np.uint8), "L"))
+    out.alpha_composite(shadow, (0, int(height * 0.06)))
+    # złota poświata
+    glow_mask = np.asarray(mask.filter(ImageFilter.GaussianBlur(height * 0.07)), dtype=np.float32) * 0.45
+    glow = Image.new("RGBA", (width, height), (255, 197, 74, 255))
+    glow.putalpha(Image.fromarray(glow_mask.astype(np.uint8), "L"))
+    out.alpha_composite(glow)
+    # samo złoto
+    out.paste(body, (0, 0), mask)
+    # refleks na górnej krawędzi liter
+    band = np.exp(-(((np.arange(height, dtype=np.float32) / height) - 0.18) ** 2) / (2 * 0.09**2))
+    highlight_mask = pixels * band[:, None] * 0.75
+    highlight = Image.new("RGBA", (width, height), (255, 252, 235, 255))
+    highlight.putalpha(Image.fromarray((highlight_mask * 255.0).astype(np.uint8), "L"))
+    out.alpha_composite(highlight)
+    return out.resize((WORDMARK_W, WORDMARK_H), Image.LANCZOS)
+
+
+def write_wordmark() -> None:
+    image = build_wordmark()
+    target = ASSETS / "wordmark.png"
+    image.save(target, "PNG", optimize=True)
+    print(f"wordmark.png  {image.size[0]}x{image.size[1]}  {target.stat().st_size / 1024:.1f} KB")
+
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     only = [name for name in sys.argv[2:] if name]
@@ -469,3 +547,5 @@ if __name__ == "__main__":
         write_art(only or None)
     if what in ("all", "logo"):
         write_logo()
+    if what in ("all", "wordmark"):
+        write_wordmark()
