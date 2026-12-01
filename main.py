@@ -38,6 +38,7 @@ from __future__ import annotations
 import array
 import ctypes
 import hashlib
+import io
 import json
 import math
 import os
@@ -188,7 +189,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.21"
+GAME_VERSION = "2.3.22"
 BUILD_DATE = "2026-12-01"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -381,6 +382,20 @@ def _write_wav(path: Path, samples: list[float]) -> None:
         handle.writeframes(data.tobytes())
 
 
+def _wav_bytes(samples: list[float]) -> bytes:
+    """Te same próbki co _write_wav, ale w pamięci — do natychmiastowego podglądu."""
+    data = array.array("h")
+    for value in samples:
+        data.append(int(max(-1.0, min(1.0, value)) * 32767))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(SAMPLE_RATE)
+        handle.writeframes(data.tobytes())
+    return buffer.getvalue()
+
+
 def _build_sfx() -> dict[str, list[float]]:
     """Krótkie efekty: klik, zakup, quest, rebirth, szał, błąd."""
     sounds: dict[str, list[float]] = {}
@@ -530,6 +545,10 @@ class Audio:
         self._volume_reload = False
         self._sfx_job: threading.Thread | None = None
         self._raw_sfx: dict[str, list[float]] = {}
+        self._pristine_path: Path | None = None
+        self._track_frames = None
+        self._track_params = None
+        self._rendered_level = 100
         self._lock = threading.Lock()
         self._prepare_files()
         self.sync()
@@ -571,15 +590,23 @@ class Audio:
         return True
 
     def _load_track(self, world: str) -> bool:
-        wav, mp3 = self._track_files(world)
+        wav, _mp3 = self._track_files(world)
         try:
             with wave.open(str(wav)) as handle:
                 seconds = handle.getnframes() / float(handle.getframerate())
-        except (OSError, wave.Error):
+                self._track_params = handle.getparams()
+                # próbki w pełnej skali trzymamy w pamięci: zmiana głośności
+                # to już tylko mnożenie, bez ponownej syntezy utworu
+                self._track_frames = array.array("h", handle.readframes(handle.getnframes()))
+        except (OSError, wave.Error, ValueError):
             return False
+        self._pristine_path = wav
         self.music_path = wav
+        self._rendered_level = 100
         self._music_seconds = seconds
-        self.music_mp3 = _encode_mp3(wav, mp3) if lameenc is not None else None
+        # MP3 nie jest już potrzebne: głośność ustawiamy przepisując próbki,
+        # bo MCI nie umie zmieniać głośności WAV (setaudio → błąd 261)
+        self.music_mp3 = None
         self._world = world
         return True
 
@@ -744,6 +771,7 @@ class Audio:
     def _start_music(self) -> None:
         if self._closed or self._music_open or self.music_path is None:
             return
+        self._ensure_volume_file()
         if self._mci_ok:
             # alias jest już otwarty (np. po pauzie) - wystarczy zagrać od początku
             self._apply_volume()
@@ -795,37 +823,72 @@ class Audio:
         if level == self._level:
             return
         self._level = level
-        if self._mci_ok:
-            # dotyczy też WAV otwartego przez MCI — zero przepisywania, zero przerwy
-            self._apply_volume()
+        if self._closed:
             return
-        if self._closed or not self.settings.get("music"):
-            # muzyka wyłączona: nie ma czego przepisywać (a generowanie utworu
-            # w Pythonie trzyma GIL i zamrażało grę na pół sekundy)
+        if not self.settings.get("music"):
+            # nic nie gra: plik powstanie przy włączeniu muzyki
             return
-        # Zostaje tylko winsound, który zna głośność wyłącznie z pliku. Muzykę
-        # zatrzymujemy od razu, a megabajt WAV zapisujemy w wątku, żeby zmiana
-        # suwaka nie zamrażała gry na czas zapisu.
+        # Głośność niesie plik WAV, więc trzeba go przepisać. Alias MCI trzyma
+        # plik otwarty (na Windows nie da się go wtedy podmienić), więc zamykamy
+        # odtwarzacz, a nowy plik zapisujemy w wątku i wznawiamy z pętli Tk.
         self._stop_music()
+        if self._mci_ok:
+            self._mci(f"close {self._alias}")
+            self._mci_ok = False
         threading.Thread(target=self._rebuild_track, daemon=True).start()
 
-    def _rebuild_track(self) -> None:
-        """Wątek roboczy: zapisuje utwór w nowej głośności (bez MCI)."""
-        path = self.music_path
-        if self._closed or path is None:
+    def _render_track(self) -> None:
+        """Zapisuje utwór w bieżącej głośności — z gotowych próbek, nie z syntezy."""
+        source = self._pristine_path
+        if source is None or self._track_frames is None or self._track_params is None:
             return
+        factor = max(0.0, min(1.0, self._level / 100.0))
+        frames = array.array("h", (int(value * factor) for value in self._track_frames))
+        target = source.with_name(source.stem + "_level.wav")
+        temp = source.with_name(source.stem + "_level.part")
         try:
-            _write_wav(path, self._music_samples(world=self._world))
-        except OSError:
+            with wave.open(str(temp), "wb") as handle:
+                handle.setparams(self._track_params)
+                handle.writeframes(frames.tobytes())
+            try:
+                os.replace(temp, target)
+            except PermissionError:
+                # odtwarzacz mógł jeszcze trzymać plik — jedna próba po chwili
+                time.sleep(0.15)
+                os.replace(temp, target)
+        except (OSError, wave.Error):
+            try:
+                temp.unlink()
+            except OSError:
+                pass
             return
+        self.music_path = target
+        self._rendered_level = self._level
+
+    def _ensure_volume_file(self) -> None:
+        """Plik odtwarzany musi mieć aktualną głośność (dotyczy ścieżki z WAV)."""
+        if self._rendered_level == self._level:
+            return
+        self._render_track()
+
+    def _rebuild_track(self) -> None:
+        """Wątek roboczy: zapisuje utwór w nowej głośności."""
+        if self._closed:
+            return
+        self._render_track()
         if self._closed:
             return
         with self._lock:
             self._volume_reload = True
 
     def _apply_volume(self) -> None:
-        if self._mci_ok:
-            self._mci(f"setaudio {self._alias} volume to {self._level * 10}")
+        """Głośność niesie plik WAV — MCI nie umie jej zmienić dla waveaudio.
+
+        `setaudio ... volume` zwraca na tej ścieżce błąd 261 (funkcja
+        nieobsługiwana), więc nie ruszamy głośności urządzenia i nie udajemy,
+        że coś się zmieniło: liczy się poziom zapisany w próbkach.
+        """
+        return
 
     def _mci_get(self, command: str) -> str:
         if _WINMM is None:
@@ -871,6 +934,23 @@ class Audio:
     def live_volume(self) -> bool:
         """Czy głośność da się zmieniać w locie (MCI), bez przepisywania plików WAV."""
         return self._mci_ok
+
+    def preview_sfx(self, level: int) -> None:
+        """Próbka w nowej głośności od razu, z pamięci — bez czekania na pliki."""
+        if not self.settings.get("sound") or winsound is None or level <= 0:
+            return
+        samples = self._raw_sfx.get("buy")
+        if not samples:
+            self.play("buy")
+            return
+        peak = max(0.0001, 0.85 * max(0, min(100, int(level))) / 100.0)
+        try:
+            winsound.PlaySound(
+                _wav_bytes(_normalize(samples, peak)),
+                winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+            )
+        except (RuntimeError, OSError, ValueError):
+            self.play("buy")
 
     def play(self, name: str) -> None:
         if not self.settings.get("sound") or self._sfx_level <= 0 or winsound is None:
@@ -6924,8 +7004,8 @@ class ClickerApp:
 
         tk.Label(
             card, text=tr(
-                "Przeciągnij — muzyka zmienia głośność od razu, bez przerwy.",
-                "Drag — the music changes volume instantly, without a pause.",
+                "Przeciągnij i puść — muzyka od razu zagra w nowej głośności.",
+                "Drag and release — the music restarts at the new volume.",
             ),
             font=(FONT, 8), fg="#5c6784", bg=PANEL, anchor="w",
         ).grid(row=2, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
@@ -7749,7 +7829,7 @@ class ClickerApp:
         if self.sfx_label is not None:
             set_text(self.sfx_label, f"{value}%")
         self.audio.set_sfx_level(value)
-        self.audio.play("buy")
+        self.audio.preview_sfx(value)
         save_state(self.state)
 
     # --- lokalne kopie zapisu ---
