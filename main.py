@@ -188,7 +188,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.18"
+GAME_VERSION = "2.3.19"
 BUILD_DATE = "2026-12-01"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -1715,6 +1715,15 @@ def fmt(value: float) -> str:
     return f"{value:.0f}"
 
 
+def as_number(value: object, default: float = 0.0) -> float:
+    """Liczba z danych serwera - zły typ nie może wywrócić odświeżania interfejsu."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 def format_duration(seconds: float) -> str:
     total = int(max(seconds, 0))
     hours, rest = divmod(total, 3600)
@@ -1876,7 +1885,7 @@ def rotate_save_backup() -> None:
             except OSError:
                 pass
     try:
-        newest.write_bytes(current)
+        write_bytes_safe(newest, current)
     except OSError:
         pass
 
@@ -2156,6 +2165,24 @@ def state_to_dict(state: GameState) -> dict:
     }
 
 
+def write_bytes_safe(path: Path, payload: bytes) -> None:
+    """Zapis przez plik tymczasowy: przerwanie w połowie nie zostawia pustego pliku.
+
+    Autozapis chodzi co 3 sekundy, więc ucięty JSON po zaniku prądu nie może
+    skasować całego postępu gracza — stara wersja pliku zostaje do podmiany.
+    """
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_bytes(payload)
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def write_progress(state: GameState) -> None:
     """Zapisuje postęp obok ustawień - ratunek dla gry bez konta i awarii serwera."""
     global LAST_PROGRESS_BYTES
@@ -2163,28 +2190,35 @@ def write_progress(state: GameState) -> None:
     if payload == LAST_PROGRESS_BYTES:
         return
     try:
-        PROGRESS_FILE.write_bytes(payload)
+        write_bytes_safe(PROGRESS_FILE, payload)
         LAST_PROGRESS_BYTES = payload
     except OSError:
         pass  # brak zapisu nie powinien przewracac gry
 
 
 def read_progress() -> dict | None:
-    """Postęp z pliku lokalnego; obsługuje też plik z eksportu (klucz "progress")."""
+    """Postęp z pliku lokalnego; obsługuje też plik z eksportu (klucz "progress").
+
+    Gdy plik jest uszkodzony, ratunkiem jest kompletny plik tymczasowy z
+    przerwanego zapisu — lepiej wczytać starszy stan niż wyzerować grę.
+    """
     global LAST_PROGRESS_BYTES
-    try:
-        raw = PROGRESS_FILE.read_bytes()
-    except OSError:
-        return None
-    LAST_PROGRESS_BYTES = raw
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    inner = data.get("progress")
-    return inner if isinstance(inner, dict) else data
+    temporary = PROGRESS_FILE.with_name(PROGRESS_FILE.name + ".tmp")
+    for candidate in (PROGRESS_FILE, temporary):
+        try:
+            raw = candidate.read_bytes()
+        except OSError:
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        LAST_PROGRESS_BYTES = raw
+        inner = data.get("progress")
+        return inner if isinstance(inner, dict) else data
+    return None
 
 
 def save_state(state: GameState) -> None:
@@ -2204,7 +2238,7 @@ def save_state(state: GameState) -> None:
     if payload != LAST_SAVED_BYTES:
         rotate_save_backup()
         try:
-            SAVE_FILE.write_bytes(payload)
+            write_bytes_safe(SAVE_FILE, payload)
             LAST_SAVED_BYTES = payload
         except OSError:
             pass  # brak zapisu nie powinien przewracac gry
@@ -4345,6 +4379,8 @@ class ClickerApp:
         self._sync_busy = False
         self._sync_result: tuple[str, object] | None = None
         self._sync_note = ""
+        self._events_busy = False
+        self._events_result: tuple[str, object] | None = None
         self._last_push = 0.0
         self.account_status: tk.Label | None = None
         self.account_buttons: dict[str, tk.Button] = {}
@@ -4480,7 +4516,7 @@ class ClickerApp:
             )
             return
         data = remote.get("save")
-        saved_at = float(remote.get("saved_at") or 0)
+        saved_at = as_number(remote.get("saved_at"))
         if isinstance(data, dict) and saved_at > self.state.last_seen + 2:
             self._adopt_cloud(data, keep_offline_gap=True)
             set_language(str(self.state.settings.get("lang") or "pl"))
@@ -4517,7 +4553,7 @@ class ClickerApp:
         account = self.state.account
         logged = bool(account.get("token"))
         if logged:
-            synced = float(account.get("last_sync") or 0)
+            synced = as_number(account.get("last_sync"))
             when = (
                 time.strftime("%d.%m %H:%M", time.localtime(synced))
                 if synced
@@ -4768,8 +4804,6 @@ class ClickerApp:
             self._on_recovery_code(payload)
         elif kind == "recovery_error":
             self._on_recovery_failed(payload)
-        elif kind == "events":
-            self._on_events(payload)
         elif kind == "creator":
             self._on_creator_code(payload)
         elif kind == "creator_error":
@@ -4777,7 +4811,7 @@ class ClickerApp:
 
     def _on_pushed(self, result: dict) -> None:
         if not result.get("stored"):
-            remote_at = float(result.get("saved_at") or 0)
+            remote_at = as_number(result.get("saved_at"))
             when = time.strftime("%d.%m %H:%M", time.localtime(remote_at)) if remote_at else "?"
             self._set_account_status(
                 tr(
@@ -4816,7 +4850,7 @@ class ClickerApp:
             self._push_cloud(force=True, manual=True)
             return
         self._refresh_account_ui()
-        saved_at = float(remote.get("saved_at") or 0)
+        saved_at = as_number(remote.get("saved_at"))
         when = (
             time.strftime("%d.%m %H:%M", time.localtime(saved_at))
             if saved_at
@@ -4869,7 +4903,7 @@ class ClickerApp:
             )
         name = self.state.account["name"]
         data = result.get("save")
-        remote_at = float(result.get("saved_at") or 0)
+        remote_at = as_number(result.get("saved_at"))
         if isinstance(data, dict) and remote_at > 0:
             self._ask(
                 title=tr("Postęp z konta", "Account progress"),
@@ -6289,7 +6323,7 @@ class ClickerApp:
         stats = data.get("stats") or {}
         display = str(data.get("display") or tr("Gracz", "Player"))
         self.profile_name.configure(text=display)
-        created = float(data.get("created") or 0)
+        created = as_number(data.get("created"))
         when = time.strftime("%d.%m.%Y", time.localtime(created)) if created else ""
         self.profile_since.configure(
             text=(
@@ -6316,13 +6350,13 @@ class ClickerApp:
         rank = "-"
         if me and not other and str(me.get("name") or "") == display:
             rank = f"{me.get('rank')} / {len((board or {}).get('players') or [])}"
-        self.profile_vars["coins"].set(fmt(float(data.get("coins") or 0)))
-        self.profile_vars["rebirths"].set(str(int(data.get("rebirths") or 0)))
+        self.profile_vars["coins"].set(fmt(as_number(data.get("coins"))))
+        self.profile_vars["rebirths"].set(str(int(as_number(data.get("rebirths")))))
         self.profile_vars["rank"].set(rank)
-        self.profile_vars["clicks"].set(fmt(float(stats.get("clicks") or 0)))
-        self.profile_vars["time"].set(self._playtime_text(float(stats.get("playtime") or 0)))
-        self.profile_vars["worlds"].set(str(int(stats.get("worlds") or 0)))
-        self.profile_vars["ach"].set(str(int(stats.get("achievements") or 0)))
+        self.profile_vars["clicks"].set(fmt(as_number(stats.get("clicks"))))
+        self.profile_vars["time"].set(self._playtime_text(as_number(stats.get("playtime"))))
+        self.profile_vars["worlds"].set(str(int(as_number(stats.get("worlds")))))
+        self.profile_vars["ach"].set(str(int(as_number(stats.get("achievements")))))
 
         if other:
             note = tr(
@@ -6347,7 +6381,7 @@ class ClickerApp:
         players = data.get("players") or []
         me_name = str(self.state.account.get("name") or "")
         sort = data.get("sort") or self._board_sort
-        generated = float(data.get("generated") or 0)
+        generated = as_number(data.get("generated"))
         self.board_stamp.configure(
             text=(
                 tr("aktualizacja ", "updated ") + time.strftime("%H:%M", time.localtime(generated))
@@ -6368,7 +6402,11 @@ class ClickerApp:
             self._board_row(player, index, me_name, sort)
         me = data.get("me")
         if me:
-            value = fmt(float(me.get("coins") or 0)) if sort == "coins" else str(me.get("rebirths") or 0)
+            value = (
+                fmt(as_number(me.get("coins")))
+                if sort == "coins"
+                else str(int(as_number(me.get("rebirths"))))
+            )
             self.board_me.configure(
                 text=tr(
                     f"Twoja pozycja: {me.get('rank')} · {me.get('name')} · {value}",
@@ -6412,7 +6450,11 @@ class ClickerApp:
             row, text=display, font=(FONT, 9, "bold"), fg=TEXT if mine else TEXT_DIM,
             bg=bg, anchor="w",
         ).grid(row=0, column=2, sticky="w")
-        value = fmt(float(player.get("coins") or 0)) if sort == "coins" else str(int(player.get("rebirths") or 0))
+        value = (
+            fmt(as_number(player.get("coins")))
+            if sort == "coins"
+            else str(int(as_number(player.get("rebirths"))))
+        )
         tk.Label(
             row, text=value, font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=bg, anchor="e"
         ).grid(row=0, column=3, sticky="e", padx=(8, 10))
@@ -6803,6 +6845,10 @@ class ClickerApp:
         save_state(self.state)
         self._shown_coins = self.state.coins
         self._palette_id = None
+        # język z importowanego pliku musi wejść w życie, zanim okno zbuduje się od nowa
+        code = str(self.state.settings.get("lang") or "pl")
+        if code != LANG:
+            set_language(code)
         self._refresh_account_ui()
         self._rebuild_ui()
         self._after_change()
@@ -7028,7 +7074,7 @@ class ClickerApp:
             self._sync_result = ("creator_error", exc)
 
     def _on_creator_code(self, result: dict) -> None:
-        minutes = float(result.get("minutes") or 0.0)
+        minutes = as_number(result.get("minutes"))
         if not math.isfinite(minutes) or minutes <= 0:
             minutes = CREATOR_BONUS_SECONDS / 60.0
         self.state.creator_code = str(result.get("code") or "")[:24]
@@ -7282,7 +7328,9 @@ class ClickerApp:
                 self.state.settings["update_feed"] = UPDATE_FEED
                 save_state(self.state)
             self._clear_stale_update_override()
-        if remote_channel != local_channel and not is_newer(remote):
+        if remote_channel != local_channel:
+            # wydanie z innego kanału nie może podmienić gry: beta nie wchodzi na
+            # stabilną, a stabilna nie "cofa" gracza z bety
             self._set_update_status(
                 tr(
                     f"Masz najnowszą wersję w kanale {local_channel} ({GAME_VERSION}).",
@@ -8226,7 +8274,7 @@ class ClickerApp:
                 event_row.refresh(
                     state.event_done,
                     state.event_quest_progress(),
-                    float(state.event_quest.get("target") or 0),
+                    as_number(state.event_quest.get("target")),
                 )
 
         quest_done = 0
@@ -8506,7 +8554,9 @@ class ClickerApp:
             ratio = state.daily_progress(quest) / quest.target
             if best is None or ratio > best[0]:
                 best = (ratio, quest)
-        if best is not None:
+        # quest pokazujemy dopiero, gdy jest blisko celu - inaczej karta "co dalej"
+        # w kółko pokazywała świeży quest dnia i nigdy nie podpowiadała świata
+        if best is not None and best[0] >= 0.5:
             quest = best[1]
             current = min(quest.target, state.daily_progress(quest))
             return (
@@ -8658,14 +8708,36 @@ class ClickerApp:
     # --- wydarzenia serwerowe ---
 
     def _refresh_events(self) -> None:
-        """Co 10 minut sprawdza, czy trwa weekend ×2 albo boss-świat."""
+        """Co 10 minut sprawdza, czy trwa weekend ×2 albo boss-świat.
+
+        Kolejne sprawdzenie planujemy już tutaj: nieudane pobranie nie może
+        ubić pętli wydarzeń na resztę sesji. Wynik ma własny slot, więc nie
+        nadpisuje wysyłki postępu na konto.
+        """
+        if self._events_busy:
+            return
+        self._events_busy = True
         threading.Thread(target=self._events_worker, daemon=True).start()
+        try:
+            self.root.after(600_000, self._refresh_events)
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            pass
 
     def _events_worker(self) -> None:
         try:
-            self._sync_result = ("events", account_request("/api/events", None, "", 6.0))
-        except AccountError:
-            self._sync_result = ("events", {})
+            self._events_result = ("ok", account_request("/api/events", None, "", 6.0))
+        except AccountError as exc:
+            self._events_result = ("error", str(exc))
+        finally:
+            self._events_busy = False
+
+    def _poll_events(self) -> None:
+        if self._events_result is None:
+            return
+        kind, payload = self._events_result
+        self._events_result = None
+        if kind == "ok" and isinstance(payload, dict):
+            self._on_events(payload)
 
     def _on_events(self, data: dict) -> None:
         events = data.get("events") if isinstance(data, dict) else None
@@ -8677,21 +8749,19 @@ class ClickerApp:
         for event in events or []:
             if not isinstance(event, dict):
                 continue
-            kind = str(event.get("kind") or "")
+            # event z serwera: każdy niepoprawny wpis pomijamy, reszta ma działać
+            try:
+                kind = str(event.get("kind") or "")
+            except (TypeError, ValueError):
+                continue
             if kind == "weekend":
-                try:
-                    coins = max(1.0, min(4.0, float(event.get("multiplier") or 1.0)))
-                except (TypeError, ValueError):
-                    coins = 1.0
+                coins = max(1.0, min(4.0, as_number(event.get("multiplier"), 1.0)))
                 names.append(tr(f"weekend ×{fmt(coins)}", f"weekend ×{fmt(coins)}"))
             elif kind == "boss":
                 world_id = str(event.get("world") or "")
                 if world_id not in WORLD_BY_ID:
                     continue
-                try:
-                    world_mult = max(1.0, min(4.0, float(event.get("multiplier") or 1.0)))
-                except (TypeError, ValueError):
-                    world_mult = 1.0
+                world_mult = max(1.0, min(4.0, as_number(event.get("multiplier"), 1.0)))
                 world = world_id
                 boss = WORLD_BY_ID[world_id]
                 names.append(
@@ -8709,9 +8779,9 @@ class ClickerApp:
                     "name": str(event.get("name") or tr("Quest eventowy", "Event quest")),
                     "desc": str(event.get("desc") or ""),
                     "stat": stat,
-                    "target": max(1.0, float(event.get("target") or 0)),
-                    "minutes": max(1.0, min(30.0, float(event.get("minutes") or 5))),
-                    "key": int(event.get("key") or 0),
+                    "target": max(1.0, as_number(event.get("target"), 1.0)),
+                    "minutes": max(1.0, min(30.0, as_number(event.get("minutes"), 5.0))),
+                    "key": int(as_number(event.get("key"))),
                 }
         previous_id = str(self.state.event_quest.get("id") or "")
         self.state.event_coins = coins
@@ -8723,7 +8793,6 @@ class ClickerApp:
             self.state.sync_event_quest(quest)
         if str((quest or {}).get("id") or "") != previous_id:
             self._rebuild_daily_rows()
-        self.root.after(600_000, self._refresh_events)
 
     def _buy_affordable(self) -> None:
         """Kupuje po jednym poziomie wszystkiego, na co stać — do wyczerpania monet."""
@@ -9108,8 +9177,8 @@ class ClickerApp:
             return
         data = payload if isinstance(payload, dict) else {}
         if not data.get("claimed"):
-            self.state.daily_last_day = int(data.get("day") or local_day())
-            self.state.daily_streak = int(data.get("streak") or self.state.daily_streak)
+            self.state.daily_last_day = int(as_number(data.get("day"), local_day()))
+            self.state.daily_streak = int(as_number(data.get("streak"), self.state.daily_streak))
             self._refresh_daily_button()
             self._toast(
                 tr(
@@ -9118,11 +9187,11 @@ class ClickerApp:
                 )
             )
             return
-        streak = int(data.get("streak") or 1)
+        streak = int(as_number(data.get("streak"), 1))
         reward = self.state.daily_claim_server(
-            int(data.get("day") or local_day()),
+            int(as_number(data.get("day"), local_day())),
             streak,
-            float(data.get("minutes") or DAILY_MINUTES[0]),
+            as_number(data.get("minutes"), DAILY_MINUTES[0]),
         )
         self.audio.play("quest")
         self._after_change()
@@ -9297,6 +9366,7 @@ class ClickerApp:
         self._tick_golden()
         self._tick_onboarding()
         self._poll_daily()
+        self._poll_events()
         self._poll_snapshots()
         daily_done = self.state.check_daily_quests()
         if daily_done:
