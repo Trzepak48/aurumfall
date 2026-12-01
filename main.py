@@ -70,6 +70,8 @@ except Exception:  # pragma: no cover - bez lameenc gra działa jak dawniej
 
 BG = "#080c18"
 PANEL = "#0d1526"
+CARD = "#0b1425"
+CARD_HOVER = "#13213a"
 PANEL_HOVER = "#152238"
 PANEL_READY = "#111d31"
 LINE = "#1d2a45"
@@ -3970,68 +3972,141 @@ class AchievementRow(tk.Frame):
 
 
 class WorldRow(tk.Frame):
+    """Karta planety: duża grafika, stan odblokowania i animacja kupna."""
+
     def __init__(self, parent: tk.Misc, app: "ClickerApp", world: World) -> None:
         super().__init__(
-            parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE, cursor="hand2"
+            parent, bg=CARD, highlightthickness=1, highlightbackground=LINE, cursor="hand2"
         )
         self.app = app
         self.world = world
         self._owned = False
+        self._active = False
+        self._locked = True
+        self._pulse_job: str | None = None
 
-        self.grid_columnconfigure(1, weight=1)
+        self.grid_columnconfigure(2, weight=1)
 
-        image = load_image(f"row_{world.id}.png")
-        self.thumb = tk.Label(self, bg=PANEL, bd=0, highlightthickness=0)
-        if image is not None:
-            self.thumb.configure(image=image)
-            self.thumb.grid(row=0, column=0, rowspan=2, padx=(8, 14), pady=8)
-        left = 0 if image is not None else 14
+        self.stripe = tk.Frame(self, bg=world.shine, width=3)
+        self.stripe.grid(row=0, column=0, rowspan=3, sticky="ns")
 
-        top = tk.Frame(self, bg=PANEL)
-        top.grid(row=0, column=1, sticky="w", padx=(left, 8), pady=(11, 0))
+        art = load_image(f"planet_{world.id}.png", cache=False)
+        self._art_full = art.subsample(2) if art is not None else None
+        self._art_small = art.subsample(3) if art is not None else None
+        self.thumb = tk.Label(self, bg=CARD, bd=0, highlightthickness=0)
+        if self._art_small is not None:
+            self.thumb.configure(image=self._art_small)
+        self.thumb.grid(row=0, column=1, rowspan=3, padx=(10, 14), pady=10)
+
+        self._top = tk.Frame(self, bg=CARD)
+        self._top.grid(row=0, column=2, sticky="w", pady=(12, 0))
 
         self.name = tk.Label(
-            top, text=loc(world.name, world.en), font=(FONT, 11, "bold"), fg=TEXT_DIM, bg=PANEL
+            self._top, text=loc(world.name, world.en), font=(FONT, 11, "bold"), fg=TEXT_DIM, bg=CARD
         )
         self.name.pack(side="left")
 
         self.mult = tk.Label(
-            top, text=f"×{fmt(world.multiplier)}", font=(FONT, 9, "bold"),
-            fg=GOLD_SOFT, bg=CHIP_BG, padx=8, pady=1,
+            self._top, text=f"×{fmt(world.multiplier)}", font=(FONT, 8, "bold"),
+            fg=GOLD_SOFT, bg=CHIP_BG, padx=7, pady=1,
         )
         self.mult.pack(side="left", padx=(8, 0))
 
         self.desc = tk.Label(
-            self, text=loc(world.desc, world.en_desc), font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
+            self, text=loc(world.desc, world.en_desc), font=(FONT, 8), fg=MUTED, bg=CARD, anchor="w"
         )
-        self.desc.grid(row=1, column=1, sticky="w", padx=(left, 8), pady=(1, 11))
+        self.desc.grid(row=1, column=2, sticky="w", pady=(1, 0))
 
-        self.buy = BuyButton(self, "0", self._on_click, bg=PANEL)
-        self.buy.grid(row=0, column=2, rowspan=2, padx=(10, 12), pady=8)
+        self.state = tk.Label(
+            self, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD, anchor="w"
+        )
+        self.state.grid(row=2, column=2, sticky="w", pady=(2, 12))
 
-        for widget in (self, self.thumb, top, self.name, self.desc, self.mult):
+        self.buy = BuyButton(self, "0", self._on_click, bg=CARD)
+        self.buy.grid(row=0, column=3, rowspan=3, padx=(10, 12), pady=10)
+
+        for widget in (self, self.thumb, self._top, self.name, self.desc, self.state, self.mult):
             widget.bind("<Button-1>", self._on_click)
-            widget.bind("<Enter>", lambda _e: self.configure(highlightbackground="#3b4f7a"))
-            widget.bind("<Leave>", lambda _e: self._restore_border())
+            widget.bind("<Enter>", self._hover_on)
+            widget.bind("<Leave>", self._hover_off)
+
+    # --- wygląd karty ---
+
+    def _paint(self, bg: str) -> None:
+        self.configure(bg=bg)
+        self._top.configure(bg=bg)
+        for widget in (self.name, self.desc, self.state, self.thumb):
+            widget.configure(bg=bg)
+        self.buy.set_background(bg)
+
+    def _hover_on(self, _event: tk.Event | None = None) -> None:
+        """Najechanie: karta jaśniejsza, ramka złota, planeta większa."""
+        if self._active:
+            return
+        self._paint(CARD_HOVER)
+        self.configure(highlightbackground="#7f6a2a")
+        self.name.configure(fg=TEXT)
+        if self._art_full is not None:
+            self.thumb.configure(image=self._art_full)
+
+    def _hover_off(self, _event: tk.Event | None = None) -> None:
+        if self._active or self._pulse_job is not None:
+            return
+        self._paint(CARD)
+        self._restore_border()
+        self.name.configure(fg=TEXT_DIM if not self._owned else TEXT)
+        if self._art_small is not None:
+            self.thumb.configure(image=self._art_small)
+
+    def pulse(self, step: int = 0) -> None:
+        """Poświata karty po kupnie planety."""
+        self._pulse_job = None
+        if not self.winfo_exists():
+            return
+        if step == 0:
+            self.configure(highlightbackground=GOLD_SOFT, highlightthickness=2)
+        if step < 6:
+            self._paint(CARD_HOVER if step % 2 == 0 else CARD)
+            self._pulse_job = self.after(70, lambda: self.pulse(step + 1))
+            return
+        self.configure(highlightthickness=1)
+        self._paint(CARD_HOVER if self._active else CARD)
+        self._restore_border()
+
+    def _restore_border(self) -> None:
+        self.configure(highlightbackground=GOLD if self._active else LINE)
 
     def refresh(self, owned: bool, active: bool, coins: float, prestige: int) -> None:
+        was_owned = self._owned
         self._owned = owned
+        self._active = active
         locked = not owned and prestige < self.world.rebirths
+        self._locked = locked
         price = self.app.state.world_price(self.world)
+
         if active or owned:
             self.name.configure(fg=TEXT)
             self.mult.configure(fg=GOLD_SOFT)
-            if active:
-                self.configure(highlightbackground=GOLD)
-            else:
-                self._restore_border()
+            set_text(
+                self.state,
+                tr("Aktywna planeta", "Active planet") if active else tr("Odblokowana", "Unlocked"),
+            )
+            self.state.configure(fg=GOLD_SOFT if active else MUTED)
+            self.configure(highlightbackground=GOLD if active else LINE)
             self.buy.set_text(tr("Aktywny", "Active") if active else tr("Wybierz", "Select"))
             self.buy.set_ready(active)
         else:
             self._restore_border()
             self.name.configure(fg=TEXT_DIM)
             self.mult.configure(fg=MUTED)
-            self.buy.set_text(tr("Zablokowany", "Locked") if locked else fmt(price))
+            set_text(
+                self.state,
+                tr("Gotowa do kupna", "Ready to buy")
+                if coins >= price
+                else tr("Za mało monet", "Not enough coins"),
+            )
+            self.state.configure(fg=GOLD_SOFT if (not locked and coins >= price) else MUTED)
+            self.buy.set_text(tr("Zamknięta", "Locked") if locked else fmt(price))
             self.buy.set_ready(not locked and coins >= price)
 
         if locked:
@@ -4046,8 +4121,8 @@ class WorldRow(tk.Frame):
         else:
             self.desc.configure(text=loc(self.world.desc, self.world.en_desc), fg=MUTED)
 
-    def _restore_border(self) -> None:
-        self.configure(highlightbackground="#3b4f7a" if self._owned else LINE)
+        if owned and not was_owned and self.app.state.settings.get("animations", True):
+            self.pulse()
 
     def _on_click(self, _event: tk.Event | None = None) -> None:
         self.app.select_world(self.world.id)
@@ -4590,6 +4665,8 @@ class ClickerApp:
         self.tiktok_button: tk.Button | None = None
         self._background_art: tk.PhotoImage | None = None
         self._bg_world: str | None = None
+        self._bg_slide_job: str | None = None
+        self._bg_old: int | None = None
         self._shown_coins = self.state.coins
         self._star_phase = 0.0
         self._stars: list[tuple[int, float, float]] = []
@@ -5693,7 +5770,7 @@ class ClickerApp:
         )
 
     def _apply_world_background(self, world_id: str) -> None:
-        """Tapeta w tle zależy od świata: assets/bg_<id>.png (fallback: bg.png)."""
+        """Tapeta w tle zależy od świata; nowa planeta wsuwa się płynnie z boku."""
         if world_id == self._bg_world:
             return
         art = load_image(f"bg_{world_id}.png", cache=False)
@@ -5703,16 +5780,55 @@ class ClickerApp:
             return
         self._bg_world = world_id
         self._background_art = art
-        if self._bg_item is None:
-            self._bg_item = self.backdrop.create_image(
-                self.root.winfo_width() / 2,
-                self.root.winfo_height() / 2,
-                image=art,
-                anchor="center",
+        width = self.root.winfo_width() or WINDOW_W
+        height = self.root.winfo_height() or WINDOW_H
+        new_item = self.backdrop.create_image(
+            width * 1.4, height / 2, image=art, anchor="center"
+        )
+        self.backdrop.tag_lower(new_item)
+        old_item = self._bg_item
+        self._bg_item = new_item
+        if self._bg_slide_job is not None:
+            try:
+                self.root.after_cancel(self._bg_slide_job)
+            except tk.TclError:
+                pass
+            self._bg_slide_job = None
+        if self._bg_old is not None:
+            self.backdrop.delete(self._bg_old)
+            self._bg_old = None
+        if old_item is None:
+            self.backdrop.coords(new_item, width / 2, height / 2)
+            return
+        if not self.state.settings.get("animations", True):
+            self.backdrop.coords(new_item, width / 2, height / 2)
+            self.backdrop.delete(old_item)
+            return
+        self._bg_old = old_item
+        self._slide_background(0)
+
+    def _slide_background(self, step: int) -> None:
+        """Przejście między tłami: stare wyjeżdża w lewo, nowe wjeżdża z prawej."""
+        self._bg_slide_job = None
+        if self._bg_old is None or self._bg_item is None:
+            return
+        if not self.root.winfo_exists():
+            return
+        width = self.root.winfo_width() or WINDOW_W
+        height = self.root.winfo_height() or WINDOW_H
+        total = 10
+        ease = 1.0 - (1.0 - min(1.0, (step + 1) / total)) ** 2
+        self.backdrop.coords(
+            self._bg_item, width / 2 + width * 0.4 * (1.0 - ease), height / 2
+        )
+        self.backdrop.coords(self._bg_old, width / 2 - width * 0.4 * ease, height / 2)
+        if step + 1 < total:
+            self._bg_slide_job = self.root.after(
+                18, lambda: self._slide_background(step + 1)
             )
-            self.backdrop.tag_lower(self._bg_item)
-        else:
-            self.backdrop.itemconfigure(self._bg_item, image=art)
+            return
+        self.backdrop.delete(self._bg_old)
+        self._bg_old = None
 
     def _toggle_fullscreen(self, _event: object = None) -> str:
         if self._modal is not None:
@@ -5857,6 +5973,15 @@ class ClickerApp:
             for item, phase, speed in self._stars:
                 glow = 0.15 + 0.75 * (0.5 + 0.5 * math.sin(self._star_phase * speed + phase))
                 self.backdrop.itemconfigure(item, fill=mix("#0e1728", "#dfe8ff", glow))
+            # tło dryfuje o kilka pikseli — kadr żyje, ale nie rozprasza
+            if self._bg_item is not None and self._bg_slide_job is None and self._bg_old is None:
+                width = self.root.winfo_width()
+                height = self.root.winfo_height()
+                drift_x = math.sin(self._star_phase * 0.21) * width * 0.006
+                drift_y = math.cos(self._star_phase * 0.16) * height * 0.005
+                self.backdrop.coords(
+                    self._bg_item, width / 2 + drift_x, height / 2 + drift_y
+                )
         self._star_job = self.root.after(90, self._animate_stars)
 
     def _build_arena(self) -> None:
@@ -5874,16 +5999,21 @@ class ClickerApp:
 
         name_row = tk.Frame(arena, bg=PANEL)
         name_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 0))
-        name_row.grid_columnconfigure(0, weight=1)
+        name_row.grid_columnconfigure(1, weight=1)
+
+        self.world_planet = tk.Label(name_row, bg=PANEL, bd=0, highlightthickness=0)
+        self.world_planet.grid(row=0, column=0, padx=(0, 10))
+        self._planet_art: tk.PhotoImage | None = None
+        self._planet_world: str | None = None
 
         self.world_name_label = tk.Label(
             name_row, text="", font=(FONT, 14, "bold"), fg=TEXT, bg=PANEL, anchor="w"
         )
-        self.world_name_label.grid(row=0, column=0, sticky="w")
+        self.world_name_label.grid(row=0, column=1, sticky="w")
         self.world_mult_label = tk.Label(
             name_row, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=8, pady=1
         )
-        self.world_mult_label.grid(row=0, column=1, sticky="e")
+        self.world_mult_label.grid(row=0, column=2, sticky="e")
 
         self.world_desc_label = tk.Label(
             arena, text="", font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
@@ -8438,6 +8568,9 @@ class ClickerApp:
                     f"You bought {loc(world.name, world.en)} — income ×{fmt(world.multiplier)}",
                 )
             )
+            card = self.world_rows.get(world.id)
+            if card is not None:
+                card.pulse()
             self._celebrate_world(world)
             return
         if self.state.world_id == world.id:
@@ -8524,6 +8657,12 @@ class ClickerApp:
                     )
                 else:
                     self.world_banner.itemconfigure(self._banner_item, image=art)
+            if world.id != self._planet_world:
+                self._planet_world = world.id
+                planet = load_image(f"planet_{world.id}.png", cache=False)
+                if planet is not None:
+                    self._planet_art = planet.subsample(4)
+                    self.world_planet.configure(image=self._planet_art)
 
         self.backdrop.itemconfigure(
             self._chip_text,
