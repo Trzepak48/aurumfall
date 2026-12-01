@@ -113,13 +113,27 @@ def _planet(
 
 
 def _rings(width: int, height: int, cx: float, cy: float, radius: float) -> np.ndarray:
+    """Pierścienie Saturna: ciągła tarcza z przerwą Cassiniego, nie cztery cienkie kreski."""
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     dx = (xx - cx) / radius
-    dy = (yy - cy) / (radius * 0.24)
+    dy = (yy - cy) / (radius * 0.30)
     dist = np.sqrt(dx * dx + dy * dy)
     band = np.zeros_like(dist)
-    for inner, outer, alpha in ((1.15, 1.34, 0.55), (1.38, 1.50, 0.32), (1.55, 1.72, 0.22), (1.78, 1.84, 0.12)):
-        band += alpha * np.clip((dist - inner) * 60.0, 0, 1) * np.clip((outer - dist) * 60.0, 0, 1)
+    # gęsty pierścień wewnętrzny
+    band += (
+        np.clip((dist - 1.10) * 26.0, 0, 1)
+        * np.clip((1.42 - dist) * 22.0, 0, 1)
+        * 0.78
+    )
+    # przerwa Cassiniego (1.42–1.50) zostaje ciemna, potem rzadszy pierścień zewnętrzny
+    band += (
+        np.clip((dist - 1.50) * 22.0, 0, 1)
+        * np.clip((1.76 - dist) * 14.0, 0, 1)
+        * 0.42
+    )
+    band += np.exp(-((dist - 1.82) ** 2) / 0.012) * 0.12
+    # drobne prążki w tarczy
+    band *= 0.86 + 0.14 * np.sin(dist * 58.0)
     return np.clip(band, 0.0, 1.0)
 
 
@@ -127,6 +141,13 @@ def _glow_blob(width: int, height: int, cx: float, cy: float, radius: float, str
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     dist = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2) / radius
     return (np.exp(-dist * dist * 2.2) * strength).astype(np.float32)
+
+
+def _bloom(layer: np.ndarray, radius: float) -> np.ndarray:
+    """Rozmyta kopia warstwy — daje gwiazdom miękką poświatę zamiast kropek."""
+    img = Image.fromarray((np.clip(layer, 0.0, 1.0) * 255.0).astype(np.uint8), "L")
+    img = img.filter(ImageFilter.GaussianBlur(radius))
+    return np.asarray(img, dtype=np.float32) / 255.0
 
 
 def build_background(world: str, palette: dict) -> np.ndarray:
@@ -140,15 +161,38 @@ def build_background(world: str, palette: dict) -> np.ndarray:
     ramp = (0.5 + 0.5 * np.cos((ny * 0.9 + 0.15) * math.pi))[..., None]
     image = bottom * (1 - ramp) + top * ramp
 
+    accent = np.array(palette["accent"], dtype=np.float32) / 255.0
+    accent2 = np.array(palette["accent2"], dtype=np.float32) / 255.0
+
+    # zasłona zorzy: szeroka, falująca wstęga światła w górnej części kadru
+    veil = fbm(W, H, 4, rng, base=2)
+    wave = (
+        0.30
+        + 0.14 * np.sin(nx * 3.2 + 0.8)
+        + 0.06 * np.sin(nx * 7.4 - 1.9)
+        + 0.10 * (veil - 0.5)
+    )
+    band = np.exp(-((ny - wave) ** 2) / (2 * 0.075**2))
+    ridge = np.clip((veil - 0.40) * 2.4, 0.0, 1.0) ** 1.4
+    image += accent[None, None, :] * (
+        band * ridge * palette.get("aurora_gain", 0.16)
+    )[..., None]
+
     # mgławice: dwie warstwy szumu w kolorach akcentu
-    for accent, gain, scale in (
-        (palette["accent"], palette["accent_gain"], 3),
-        (palette["accent2"], palette["accent2_gain"], 6),
+    for color, gain, scale in (
+        (accent, palette["accent_gain"], 3),
+        (accent2, palette["accent2_gain"], 6),
     ):
         clouds = fbm(W, H, 6, rng, base=scale)
         clouds = np.clip((clouds - 0.44) * 2.6, 0.0, 1.0) ** 1.5
-        color = np.array(accent, dtype=np.float32) / 255.0
         image += color[None, None, :] * (clouds * gain)[..., None]
+
+    # włókna: drobny szum tylko tam, gdzie mgławica jest gęsta
+    thread = fbm(W, H, 4, rng, base=13)
+    thread = np.clip((thread - 0.54) * 3.2, 0.0, 1.0)
+    image += accent2[None, None, :] * (
+        thread * np.clip((veil - 0.42) * 2.2, 0.0, 1.0) * 0.06
+    )[..., None]
 
     if "glow" in palette:
         gx, gy, gr, gs, gc = palette["glow"]
@@ -156,17 +200,30 @@ def build_background(world: str, palette: dict) -> np.ndarray:
             W, H, gx * W, gy * H, gr * W, gs
         )[..., None]
 
+    # światło od horyzontu: dolna krawędź kadru nie jest już martwa
+    image += accent[None, None, :] * _glow_blob(
+        W, H, W * 0.5, H * 1.05, W * 0.62, palette.get("horizon", 0.16)
+    )[..., None]
+
     # gwiazdy leżą pod planetą - kula musi je zasłaniać
     stars = _stars(W, H, palette.get("stars", 900), rng)
     tint = np.array(palette.get("star_tint", [255, 245, 225]), dtype=np.float32) / 255.0
     image += tint[None, None, :] * (stars * palette.get("star_gain", 0.85))[..., None]
+    # druga, chłodniejsza warstwa gwiazd + poświata wokół najjaśniejszych
+    dust = _stars(W, H, int(palette.get("stars", 900) * 0.45), rng)
+    tint2 = np.array(palette.get("star_tint2", [186, 210, 255]), dtype=np.float32) / 255.0
+    image += tint2[None, None, :] * (dust * 0.55)[..., None]
+    image += tint[None, None, :] * (_bloom(stars, 5.0) * 0.30)[..., None]
 
     ring_alpha = None
     if palette.get("rings"):
         rcx, rcy, rr = palette["rings"]
         ring_alpha = _rings(W, H, rcx * W, rcy * H, rr * W)
+        ring_color = np.array(
+            palette.get("ring_color", [236, 226, 204]), dtype=np.float32
+        ) / 255.0
         far = ring_alpha * (yy < rcy * H)
-        image += np.array([0.66, 0.80, 1.0], dtype=np.float32)[None, None, :] * (far * 0.42)[..., None]
+        image += ring_color[None, None, :] * (far * 0.55)[..., None]
 
     if palette.get("planet"):
         cx, cy, r, light, emissive = palette["planet"]
@@ -176,12 +233,14 @@ def build_background(world: str, palette: dict) -> np.ndarray:
     if ring_alpha is not None and palette.get("rings"):
         rcx, rcy, _rr = palette["rings"]
         near = ring_alpha * (yy >= rcy * H)
-        image += np.array([0.72, 0.84, 1.0], dtype=np.float32)[None, None, :] * (near * 0.50)[..., None]
+        image += ring_color[None, None, :] * (near * 0.68)[..., None]
 
     # winieta
     radial = np.sqrt(((nx - 0.5) * 1.15) ** 2 + ((ny - 0.5) * 0.95) ** 2)
     vignette = np.clip(1.0 - 1.35 * radial**2, palette.get("min_light", 0.25), 1.0)
     image *= vignette[..., None]
+    # Bez ziarna: szum w każdym pikselu sześciokrotnie powiększał pliki PNG,
+    # a gradienty i tak są gładkie po resize z 2880 px.
 
     image = np.clip(image, 0.0, 1.0)
     out = Image.fromarray((image * 255.0 + 0.5).astype(np.uint8), "RGB")
@@ -390,6 +449,20 @@ def write_logo() -> None:
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "all"
     only = [name for name in sys.argv[2:] if name]
+    if what == "bgpreview":
+        # szybki podgląd w połowie rozdzielczości, do %TEMP% (nie rusza assetów)
+        import tempfile
+        import time
+
+        globals()["W"], globals()["H"] = 1440, 960
+        out = Path(tempfile.gettempdir()) / "aurum_bgpreview"
+        out.mkdir(exist_ok=True)
+        for world in only or list(PALETTES):
+            start = time.time()
+            image = build_background(world, PALETTES[world])
+            target = out / f"bg_{world}.png"
+            image.save(target, "PNG")
+            print(f"{target}  {time.time() - start:.1f}s")
     if what in ("all", "bg"):
         write_backgrounds(only or None)
     if what in ("all", "art"):

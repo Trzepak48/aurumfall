@@ -188,7 +188,7 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.19"
+GAME_VERSION = "2.3.20"
 BUILD_DATE = "2026-12-01"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
@@ -276,7 +276,7 @@ MUSIC_PROFILES: dict[str, tuple[float, float, str, float]] = {
     "dream": (80.0, 51.91, "sine", 0.45),
     "aurum": (126.0, 69.3, "tri", 1.1),
 }
-SFX_VERSION = 4
+SFX_VERSION = 5
 _WINMM = None
 if sys.platform == "win32":
     try:
@@ -414,6 +414,26 @@ def _build_sfx() -> dict[str, list[float]]:
     sounds["world"] = world_sound
     sounds["boost"] = _tone(420, 0.36, 0.22, "saw", sweep=1500, decay=1.9)
     sounds["error"] = _tone(190, 0.15, 0.22, "square", decay=5.0)
+
+    # osiągnięcie: wznoszące się, dzwoniące arpeggio z iskrą na końcu
+    achieve: list[float] = []
+    for index, note in enumerate((659.3, 830.6, 987.8, 1318.5)):
+        _add(achieve, _tone(note, 0.30, 0.17, "sine", decay=3.4), index * 0.09)
+    _add(achieve, _tone(2637.0, 0.45, 0.07, "sine", decay=2.0), 0.36)
+    sounds["achieve"] = achieve
+
+    # złota moneta: krótki, jasny błysk z szumem iskier
+    sounds["golden"] = _mix_tracks(
+        _tone(1174.7, 0.22, 0.22, "sine", sweep=2349.3, decay=4.5),
+        _tone(1760.0, 0.30, 0.11, "tri", decay=3.2),
+        _tone(0, 0.10, 0.09, "sine", noise=1.0, decay=9.0),
+    )
+
+    # przełączanie zakładki: cichutki „pik”, żeby klikanie miało swój dźwięk
+    sounds["tab"] = _mix_tracks(
+        _tone(880.0, 0.07, 0.10, "sine", decay=9.0),
+        _tone(1320.0, 0.05, 0.05, "sine", decay=12.0),
+    )
     return sounds
 
 
@@ -473,6 +493,17 @@ def _build_music(world_id: str = "earth") -> list[float]:
             _add(buffer, _tone(55.0 * factor * transpose, step * 16, 0.03, "sine", decay=0.0), bar_start)
 
     return _normalize(buffer, 0.72)
+
+
+def when_text(stamp: object, pattern: str) -> str:
+    """Data ze znacznika czasu bez wywrotki — śmieci z serwera dają pusty tekst."""
+    value = as_number(stamp)
+    if value <= 0:
+        return ""
+    try:
+        return time.strftime(pattern, time.localtime(min(value, 4102444800.0)))
+    except (OSError, OverflowError, ValueError):
+        return ""
 
 
 class Audio:
@@ -798,8 +829,13 @@ class Audio:
                 pass
         self._loop_job = None
 
+    @property
+    def live_volume(self) -> bool:
+        """Czy głośność da się zmieniać w locie (MCI), bez przepisywania plików WAV."""
+        return self._mci_ok
+
     def play(self, name: str) -> None:
-        if not self.settings.get("sound") or winsound is None:
+        if not self.settings.get("sound") or self._sfx_level <= 0 or winsound is None:
             return
         path = self.sfx.get(name)
         if path is None or not path.is_file():
@@ -3174,37 +3210,88 @@ class GoldSlider(tk.Canvas):
         width: int = 232,
     ) -> None:
         super().__init__(
-            parent, width=width, height=30, bg=bg, highlightthickness=0, bd=0, cursor="hand2"
+            parent,
+            width=width,
+            height=32,
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+            takefocus=1,
         )
         self._value = max(0, min(100, int(value)))
-        self._span = width - 22
+        # 16 px marginesu z każdej strony: gałka z poświatą (r=15) mieści się przy 0% i 100%
+        self._pad = 16
+        self._span = max(1, width - 2 * self._pad)
         self._on_move = on_move
         self._on_commit = on_commit
         self._dragging = False
+        self._hover = False
+        self._focus = False
         self.bind("<Button-1>", self._press)
         self.bind("<B1-Motion>", self._drag)
         self.bind("<ButtonRelease-1>", self._release)
-        self.bind("<Enter>", lambda _e: self.configure(cursor="hand2"))
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self.bind("<FocusIn>", lambda _e: self._flag("_focus", True))
+        self.bind("<FocusOut>", lambda _e: self._flag("_focus", False))
+        for keys, step in (
+            ("<Left>", -1),
+            ("<Down>", -1),
+            ("<Right>", 1),
+            ("<Up>", 1),
+            ("<Prior>", 10),
+            ("<Next>", -10),
+        ):
+            self.bind(keys, lambda _e, s=step: self._nudge(s))
+        self.bind("<Home>", lambda _e: self._key_to(0))
+        self.bind("<End>", lambda _e: self._key_to(100))
         self._draw()
 
+    def _flag(self, name: str, value: bool) -> None:
+        if getattr(self, name) != value:
+            setattr(self, name, value)
+            self._draw()
+
+    def _enter(self, _event: tk.Event) -> None:
+        self.configure(cursor="hand2")
+        self._flag("_hover", True)
+
+    def _leave(self, _event: tk.Event) -> None:
+        self._flag("_hover", False)
+
     def _knob_x(self) -> float:
-        return 11 + self._span * self._value / 100.0
+        return self._pad + self._span * self._value / 100.0
 
     def _value_at(self, x: float) -> int:
-        return int(round(max(0.0, min(1.0, (x - 11) / self._span)) * 100))
+        return int(round(max(0.0, min(1.0, (x - self._pad) / self._span)) * 100))
 
     def _draw(self) -> None:
         """Złoty tor z połyskiem i gałka z poświatą, cieniem i refleksem."""
         self.delete("all")
-        middle = 16
+        middle = 17
         knob = self._knob_x()
-        end = 11 + self._span
-        self.create_line(11, middle, end, middle, fill=LINE, width=8, capstyle="round")
-        if knob > 12:
-            self.create_line(11, middle, knob, middle, fill=GOLD, width=8, capstyle="round")
+        start = self._pad
+        end = self._pad + self._span
+        lit = self._hover or self._dragging or self._focus
+        # rowek ma cień pod spodem, żeby tor nie zlewał się z panelem
+        self.create_line(start, middle + 1, end, middle + 1, fill="#080e1a", width=8, capstyle="round")
+        self.create_line(start, middle, end, middle, fill=LINE, width=8, capstyle="round")
+        if knob > start + 1:
+            self.create_line(start, middle, knob, middle, fill=GOLD, width=8, capstyle="round")
             self.create_line(
-                11, middle - 2, knob, middle - 2,
+                start, middle - 2, knob, middle - 2,
                 fill=lighten(GOLD, 0.38), width=2, capstyle="round",
+            )
+        # dwie poświata pod gałką zapalają się po najechaniu i podczas przeciągania
+        if lit:
+            self.create_oval(
+                knob - 15, middle - 15, knob + 15, middle + 15,
+                outline=mix(PANEL, GOLD, 0.20), width=1,
+            )
+            self.create_oval(
+                knob - 13, middle - 13, knob + 13, middle + 13,
+                outline=mix(PANEL, GOLD, 0.38), width=1,
             )
         self.create_oval(
             knob - 12, middle - 12, knob + 12, middle + 12,
@@ -3212,11 +3299,27 @@ class GoldSlider(tk.Canvas):
         )
         self.create_oval(knob - 10, middle - 8, knob + 10, middle + 12, fill="#05080f", outline="")
         self.create_oval(knob - 9, middle - 10, knob + 9, middle + 8, fill=CHIP_BG, outline="")
-        self.create_oval(knob - 8, middle - 9, knob + 8, middle + 7, fill=GOLD_SOFT, outline=GOLD, width=2)
+        self.create_oval(
+            knob - 8, middle - 9, knob + 8, middle + 7,
+            fill=GOLD_SOFT, outline=lighten(GOLD, 0.45) if self._focus else GOLD, width=2,
+        )
         self.create_oval(
             knob - 5, middle - 7, knob + 1, middle - 2,
-            fill=mix(GOLD_SOFT, "#ffffff", 0.70), outline="",
+            fill=mix(GOLD_SOFT, "#ffffff", 0.85 if lit else 0.70), outline="",
         )
+
+    def _nudge(self, step: int) -> str:
+        return self._key_to(self._value + step)
+
+    def _key_to(self, value: int) -> str:
+        """Strzałki/Home/End: suwak działa też bez myszy."""
+        value = max(0, min(100, int(value)))
+        if value != self._value:
+            self._value = value
+            self._draw()
+            self._on_move(value)
+            self._on_commit(value)
+        return "break"
 
     def set_value(self, value: int) -> None:
         value = max(0, min(100, int(value)))
@@ -3235,6 +3338,8 @@ class GoldSlider(tk.Canvas):
 
     def _press(self, event: tk.Event) -> None:
         self._dragging = True
+        self.focus_set()
+        self._draw()
         self._apply(float(event.x), commit=False)
 
     def _drag(self, event: tk.Event) -> None:
@@ -3246,6 +3351,8 @@ class GoldSlider(tk.Canvas):
             return
         self._dragging = False
         self._apply(float(event.x), commit=True)
+        # poświata gałki gaśnie po puszczeniu, o ile kursor nie został nad suwakiem
+        self._draw()
 
 
 class BadgePill(tk.Frame):
@@ -4412,6 +4519,7 @@ class ClickerApp:
         self._players_result: tuple[str, object] | None = None
         self._profile_other: tuple[str, object] | None = None
         self._players_busy = False
+        self._players_sort = ""
         self._profile_busy = False
         self._players_fetched = 0.0
         self._players_name = ""
@@ -5838,6 +5946,8 @@ class ClickerApp:
                 pady=5,
             )
             button.pack(side="left", padx=(0, 4))
+            button.bind("<Enter>", lambda _e, k=key, b=button: self._tab_hover(k, b, True))
+            button.bind("<Leave>", lambda _e, k=key, b=button: self._tab_hover(k, b, False))
             self.tab_buttons[key] = button
 
         self.tab_underline = tk.Canvas(
@@ -6234,6 +6344,7 @@ class ClickerApp:
         if not force and time.time() - self._players_fetched < 55:
             return
         self._players_busy = True
+        self._players_sort = self._board_sort
         name = str(self.state.account.get("name") or "")
         self._players_name = name
         threading.Thread(
@@ -6247,6 +6358,11 @@ class ClickerApp:
             self._players_result = ("ok", (board, profile))
         except AccountError as exc:
             self._players_result = ("error", str(exc))
+        except Exception:  # noqa: BLE001 - wątek nie może umrzeć po cichu i zamrozić zakładki
+            self._players_result = (
+                "error",
+                tr("Nie udało się pobrać rankingu", "Could not load the leaderboard"),
+            )
 
     def _open_other_profile(self, display: str) -> None:
         if self._profile_busy or not display:
@@ -6259,6 +6375,11 @@ class ClickerApp:
             self._profile_other = ("ok", account_profile(display))
         except AccountError as exc:
             self._profile_other = ("error", str(exc))
+        except Exception:  # noqa: BLE001
+            self._profile_other = (
+                "error",
+                tr("Nie udało się pobrać profilu", "Could not load the profile"),
+            )
 
     def _poll_players(self) -> None:
         if self._players_result is not None:
@@ -6268,16 +6389,22 @@ class ClickerApp:
             self._players_fetched = time.time()
             if kind == "ok":
                 board, profile = payload  # type: ignore[misc]
+                if not isinstance(board, dict):
+                    board = {}
                 self._board_data = board
                 self._render_board(board)
                 if not self._profile_busy:
-                    self._render_profile(profile, board)
+                    self._render_profile(profile if isinstance(profile, dict) else None, board)
                 # po zalogowaniu/wylogowaniu dane trzeba pobrać jeszcze raz
                 if self._players_name != str(self.state.account.get("name") or ""):
                     self._players_fetched = 0.0
                     self._refresh_players(force=True)
+                elif str(board.get("sort") or "") != self._board_sort:
+                    # gracz zdążył przełączyć sortowanie, zanim przyszły dane
+                    self._players_fetched = 0.0
+                    self._refresh_players(force=True)
             else:
-                self.board_stamp.configure(text=str(payload))
+                self.board_stamp.configure(text=str(payload)[:64])
         if self._profile_other is not None:
             kind, payload = self._profile_other
             self._profile_other = None
@@ -6319,12 +6446,11 @@ class ClickerApp:
                 "created": 0,
             }
         else:
-            data = profile
-        stats = data.get("stats") or {}
+            data = profile if isinstance(profile, dict) else {}
+        stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
         display = str(data.get("display") or tr("Gracz", "Player"))
         self.profile_name.configure(text=display)
-        created = as_number(data.get("created"))
-        when = time.strftime("%d.%m.%Y", time.localtime(created)) if created else ""
+        when = when_text(as_number(data.get("created")), "%d.%m.%Y")
         self.profile_since.configure(
             text=(
                 tr(f"Konto od {when}", f"Account since {when}")
@@ -6346,10 +6472,15 @@ class ClickerApp:
                 font=(FONT, 8), fg="#5c6784", bg=PANEL,
             ).pack(side="left")
 
-        me = (board or {}).get("me")
+        board = board if isinstance(board, dict) else {}
+        me = board.get("me")
         rank = "-"
-        if me and not other and str(me.get("name") or "") == display:
-            rank = f"{me.get('rank')} / {len((board or {}).get('players') or [])}"
+        if isinstance(me, dict) and not other and str(me.get("name") or "") == display:
+            position = int(as_number(me.get("rank")))
+            # mianownik to liczba wszystkich graczy, nie tylko tych w pierwszej setce
+            total = int(as_number(board.get("total"))) or len(board.get("players") or [])
+            if position > 0:
+                rank = f"{position} / {total}" if total else str(position)
         self.profile_vars["coins"].set(fmt(as_number(data.get("coins"))))
         self.profile_vars["rebirths"].set(str(int(as_number(data.get("rebirths")))))
         self.profile_vars["rank"].set(rank)
@@ -6378,16 +6509,14 @@ class ClickerApp:
     def _render_board(self, data: dict) -> None:
         for child in self.board_rows.winfo_children():
             child.destroy()
-        players = data.get("players") or []
+        players = [
+            player for player in (data.get("players") or []) if isinstance(player, dict)
+        ]
         me_name = str(self.state.account.get("name") or "")
-        sort = data.get("sort") or self._board_sort
-        generated = as_number(data.get("generated"))
+        sort = data.get("sort") if data.get("sort") in ("coins", "rebirths") else self._board_sort
+        generated = when_text(as_number(data.get("generated")), "%H:%M")
         self.board_stamp.configure(
-            text=(
-                tr("aktualizacja ", "updated ") + time.strftime("%H:%M", time.localtime(generated))
-                if generated
-                else ""
-            )
+            text=tr("aktualizacja ", "updated ") + generated if generated else ""
         )
         if not players:
             tk.Label(
@@ -6428,27 +6557,45 @@ class ClickerApp:
                 )
             )
 
+    def _paint_tree(self, widget: tk.Misc, color: str) -> None:
+        """Maluje wiersz rankingu wraz z dziećmi (podświetlenie po najechaniu)."""
+        try:
+            widget.configure(bg=color)
+        except tk.TclError:  # pragma: no cover - widget bez tła
+            pass
+        for child in widget.winfo_children():
+            self._paint_tree(child, color)
+
     def _board_row(self, player: dict, index: int, me_name: str, sort: str) -> None:
         display = str(player.get("name") or "?")
-        mine = display == me_name
-        bg = ROW_READY if mine else ROW_BG
+        mine = bool(me_name) and display == me_name
+        base = ROW_READY if mine else ROW_BG
+        # ranga z serwera, a gdy jej brak — pozycja na liście
+        rank = int(as_number(player.get("rank"))) or index + 1
         row = tk.Frame(
-            self.board_rows, bg=bg, highlightthickness=1,
+            self.board_rows, bg=base, highlightthickness=1,
             highlightbackground="#3b4f7a" if mine else LINE, cursor="hand2",
         )
         row.grid(row=index, column=0, sticky="ew", pady=2, padx=(0, 4))
         row.grid_columnconfigure(2, weight=1)
         tk.Label(
-            row, text=f"{player.get('rank')}.", font=(FONT, 9, "bold"),
-            fg=GOLD_SOFT if index < 3 else MUTED, bg=bg, width=3, anchor="e",
+            row, text=f"{rank}.", font=(FONT, 9, "bold"),
+            fg=GOLD_SOFT if index < 3 else MUTED, bg=base, width=3, anchor="e",
         ).grid(row=0, column=0, padx=(8, 6), pady=6)
-        badges = tk.Frame(row, bg=bg)
-        badges.grid(row=0, column=1, sticky="w", padx=(0, 6))
-        for badge in player.get("badges") or []:
-            BadgePill(badges, badge, bg=bg, compact=True).pack(side="left", padx=(0, 3))
+        badge_box = tk.Frame(row, bg=base)
+        badge_box.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        # serwer może przysłać tekst zamiast listy — wtedy nie iterujemy liter
+        badges = player.get("badges")
+        if isinstance(badges, str):
+            badges = [badges]
+        if not isinstance(badges, list):
+            badges = []
+        for badge in badges:
+            if isinstance(badge, str) and badge:
+                BadgePill(badge_box, badge, bg=base, compact=True).pack(side="left", padx=(0, 3))
         tk.Label(
             row, text=display, font=(FONT, 9, "bold"), fg=TEXT if mine else TEXT_DIM,
-            bg=bg, anchor="w",
+            bg=base, anchor="w",
         ).grid(row=0, column=2, sticky="w")
         value = (
             fmt(as_number(player.get("coins")))
@@ -6456,10 +6603,19 @@ class ClickerApp:
             else str(int(as_number(player.get("rebirths"))))
         )
         tk.Label(
-            row, text=value, font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=bg, anchor="e"
+            row, text=value, font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=base, anchor="e"
         ).grid(row=0, column=3, sticky="e", padx=(8, 10))
-        for widget in (row, *row.winfo_children()):
-            widget.bind("<Button-1>", lambda _e, name=display: self._open_other_profile(name))
+
+        hover = mix(base, "#ffffff", 0.06)
+
+        def bind_tree(widget: tk.Misc) -> None:
+            widget.bind("<Button-1>", lambda _e: self._open_other_profile(display))
+            widget.bind("<Enter>", lambda _e: self._paint_tree(row, hover))
+            widget.bind("<Leave>", lambda _e: self._paint_tree(row, base))
+            for child in widget.winfo_children():
+                bind_tree(child)
+
+        bind_tree(row)
 
     # --- ustawienia ---
 
@@ -7503,8 +7659,9 @@ class ClickerApp:
         set_text(self.volume_label, f"{value}%")
         if self.volume_slider is not None:
             self.volume_slider.set_value(value)
-        # przy MP3 głośność zmienia MCI; bez MP3 plik powstaje dopiero po puszczeniu
-        if self.audio.music_mp3 is not None:
+        # MCI zmienia głośność w locie; bez MCI każda zmiana przepisuje cały plik WAV,
+        # więc podgląd tylko przesuwa gałkę, a pliki powstają po puszczeniu suwaka
+        if self.audio.live_volume:
             self.audio.set_level(value)
 
     def _on_volume_commit(self, value: int) -> None:
@@ -8047,9 +8204,18 @@ class ClickerApp:
 
     # --- zakładki ---
 
+    def _tab_hover(self, key: str, button: tk.Button, hover: bool) -> None:
+        """Zakładka rozjaśnia się pod kursorem, ale aktywna zostaje złota."""
+        if key == getattr(self, "_current_tab", ""):
+            return
+        button.configure(bg=BUTTON_BG if hover else PANEL)
+
     def _select_tab(self, key: str) -> None:
+        previous = getattr(self, "_current_tab", None)
         self._current_tab = key
         self.tabs[key].tkraise()
+        if previous is not None and previous != key and getattr(self, "audio", None) is not None:
+            self.audio.play("tab")
         for name, button in self.tab_buttons.items():
             if name == key:
                 button.configure(fg=GOLD_SOFT, font=(FONT, 10, "bold"), bg=CHIP_BG)
@@ -8976,7 +9142,7 @@ class ClickerApp:
                 )
             )
         elif fresh:
-            self.audio.play("quest")
+            self.audio.play("achieve")
             self._toast(
                 tr(
                     f"Osiągnięcie: {loc(fresh[-1].name, fresh[-1].en)}"
@@ -9100,7 +9266,7 @@ class ClickerApp:
                 f"Złota moneta: ×{int(GOLDEN_MULTIPLIER)} na {int(GOLDEN_MULTIPLIER_SECONDS)} s",
                 f"Golden coin: ×{int(GOLDEN_MULTIPLIER)} for {int(GOLDEN_MULTIPLIER_SECONDS)} s",
             )
-        self.audio.play("boost")
+        self.audio.play("golden")
         self.coin.pop()
         self.coin.ripple()
         self.coin.burst(self.coin._size / 2, self.coin._size / 2, GOLD_SOFT, 18)
@@ -9545,12 +9711,22 @@ class ClickerApp:
                 account_push(token, state_to_dict(self.state), time.time(), timeout=2.5)
             except AccountError:
                 pass
+            except Exception:  # noqa: BLE001 - okno musi się zamknąć nawet po dziwnym błędzie sieci
+                pass
         audio = getattr(self, "audio", None)
         if audio is not None:
             try:
                 audio.close()
             except (tk.TclError, OSError):
                 pass
+        # zaplanowane klatki animacji nie mogą odpalić się po zniszczeniu okna
+        for name in ("_tick_job", "_star_job", "_toast_job", "_underline_job"):
+            job = getattr(self, name, None)
+            if job:
+                try:
+                    self.root.after_cancel(job)
+                except (tk.TclError, ValueError):
+                    pass
         self.root.destroy()
 
 

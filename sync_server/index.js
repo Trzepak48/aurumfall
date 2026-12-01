@@ -1146,12 +1146,16 @@ async function handleLeaderboard(request, env) {
     return cached;
   }
 
+  // Bez ORDER BY baza oddawała dowolne 100 kont, więc ranking pokazywał
+  // przypadkowych graczy zamiast najlepszych.
+  const order = sort === "rebirths" ? "u.rebirths DESC, u.coins DESC" : "u.coins DESC, u.rebirths DESC";
   const result = await env.DB.prepare(
     `SELECT u.name AS name, u.display AS display, u.coins AS coins, u.rebirths AS rebirths,
             u.updated AS updated, u.created AS created, s.data AS save
      FROM users u LEFT JOIN saves s ON s.user_id = u.id
-     WHERE u.updated > 0 LIMIT 100`,
+     WHERE u.updated > 0 ORDER BY ${order}, u.name ASC LIMIT 100`,
   ).all();
+  const handles = (result.results || []).map((row) => row.name);
   const badges = await badgeMap(env);
   const rows = (result.results || []).map((row) => {
     const stats = statsFromSave(row.save);
@@ -1175,6 +1179,24 @@ async function handleLeaderboard(request, env) {
 
   let me = null;
   if (who) {
+    // Najpierw szukamy siebie na pobranej liście — wtedy pozycja zgadza się
+    // co do jednego z tym, co widać w tabeli (wcześniej liczyła się z kolumny
+    // w bazie, więc stare konta miały inne miejsce niż na liście).
+    const position = handles.indexOf(who);
+    if (position >= 0) {
+      const row = players[position];
+      me = {
+        rank: position + 1,
+        name: row.name,
+        coins: row.coins,
+        rebirths: row.rebirths,
+        created: row.created,
+        updated: row.updated,
+        badges: row.badges,
+      };
+    }
+  }
+  if (who && !me) {
     const row = await env.DB.prepare(
       `SELECT u.display AS display, u.coins AS coins, u.rebirths AS rebirths,
               u.created AS created, u.updated AS updated, s.data AS save
@@ -1205,10 +1227,13 @@ async function handleLeaderboard(request, env) {
     }
   }
 
+  const totalRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM users WHERE updated > 0",
+  ).first();
   const payload = {
     sort,
     generated: Math.floor(now / 1000),
-    total: players.length,
+    total: Number(totalRow?.total || 0) || players.length,
     players,
     me,
   };
@@ -1216,7 +1241,8 @@ async function handleLeaderboard(request, env) {
   return new Response(JSON.stringify(payload), {
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "public, max-age=30",
+      // odpowiedź zawiera „me” konkretnego gracza, więc nie może iść do wspólnego cache
+      "cache-control": who ? "private, max-age=30" : "public, max-age=30",
     },
   });
 }
