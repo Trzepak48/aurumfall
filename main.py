@@ -188,8 +188,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.3.17"
-BUILD_DATE = "2026-11-30"
+GAME_VERSION = "2.3.18"
+BUILD_DATE = "2026-12-01"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -1487,6 +1487,10 @@ class GameState:
     # --- akcje ---
 
     def add(self, amount: float) -> None:
+        # uszkodzony zapis albo przepełnienie nie może wprowadzić "nan"/"inf" do gry
+        amount = float(amount)
+        if not math.isfinite(amount):
+            return
         self.coins += amount
         self.run_earned += amount
         self.total_earned += amount
@@ -2776,6 +2780,7 @@ class CoinButton(tk.Canvas):
         self._job: str | None = None
         self._ripples: list[dict] = []
         self._particles: list[dict] = []
+        self._float_seq = 0
 
         self.bind("<Button-1>", self._handle_click)
         self.bind("<Return>", lambda _event: self._on_click(*self.center()))
@@ -2942,55 +2947,124 @@ class CoinButton(tk.Canvas):
     # --- rysowanie ---
 
     def _draw(self) -> None:
+        """Rysuje monetę warstwami: poświata, cień, wytłaczany gradient, rant,
+        grawer, refleksy i gwiazda z embossem. Wszystko na jednym tagu "coin"."""
         self.delete("coin")
         cx, cy = self.center()
         r = self._size * 0.37 * self._scale
         world = self._world
+        tag = "coin"
 
-        for step, extra in enumerate((0.18, 0.10, 0.04)):
-            glow = r * (1 + extra)
+        # 1. miękka poświata wokół monety (cztery coraz ciaśniejsze pierścienie)
+        for index, spread in enumerate((0.34, 0.23, 0.13, 0.055)):
+            glow = r * (1.0 + spread)
             self.create_oval(
                 cx - glow, cy - glow, cx + glow, cy + glow,
-                outline=mix(PANEL, world.dark, 0.25 + step * 0.2), width=1, tags="coin",
+                outline=mix(PANEL, world.shine, 0.07 + index * 0.05),
+                width=1, tags=tag,
             )
 
+        # 2. cień pod monetą - trzy warstwy dają miękkie, realistyczne osadzenie
+        for offset, spread, darkness in ((0.170, 0.05, 0.55), (0.105, 0.00, 0.75), (0.055, -0.04, 0.9)):
+            shadow = r * (1.0 + spread)
+            drop = r * offset
+            self.create_oval(
+                cx - shadow, cy - shadow + drop, cx + shadow, cy + shadow + drop,
+                fill=mix(PANEL, "#000000", darkness), outline="", tags=tag,
+            )
+
+        # 3. korpus: koncentryczny gradient (wytłaczana kopuła, światło z góry-lewej)
+        rings = 18
+        for index in range(rings):
+            step = index / (rings - 1)
+            radius = r * (1.0 - 0.62 * step)
+            ox = cx - r * 0.07 * step
+            oy = cy - r * 0.11 * step
+            if step < 0.55:
+                color = mix(world.edge, world.coin, 0.35 + (step / 0.55) * 0.65)
+            else:
+                color = mix(world.coin, world.shine, ((step - 0.55) / 0.45) * 0.85)
+            self.create_oval(ox - radius, oy - radius, ox + radius, oy + radius, fill=color, outline="", tags=tag)
+
+        # 4. refleksy na korpusie (duży miękki + mały ostry)
         self.create_oval(
-            cx - r + 3, cy - r + 12, cx + r + 3, cy + r + 12, fill="#05080f", outline="", tags="coin"
-        )
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=world.dark, outline="", tags="coin")
-        self.create_oval(
-            cx - r * 0.93, cy - r * 0.93, cx + r * 0.93, cy + r * 0.93,
-            fill=world.coin, outline="", tags="coin",
+            cx - r * 0.64, cy - r * 0.72, cx - r * 0.04, cy - r * 0.28,
+            fill=mix(world.shine, "#ffffff", 0.14), outline="", tags=tag,
         )
         self.create_oval(
-            cx - r * 0.60, cy - r * 0.64, cx + r * 0.00, cy - r * 0.10,
-            fill=world.shine, outline="", tags="coin",
-        )
-        self.create_oval(
-            cx - r * 0.80, cy - r * 0.80, cx + r * 0.80, cy + r * 0.80,
-            outline=world.edge, width=3, tags="coin",
-        )
-        self.create_polygon(
-            star_points(cx, cy, r * 0.50, r * 0.21), fill=world.star, outline="", tags="coin"
+            cx - r * 0.52, cy - r * 0.62, cx - r * 0.26, cy - r * 0.42,
+            fill=mix(world.shine, "#ffffff", 0.55), outline="", tags=tag,
         )
 
-        for angle, distance, dot in ((-0.9, 1.16, 4), (2.4, 1.20, 3), (4.05, 1.14, 5)):
+        # 5. rant: ciemna obwódka, jasna krawędź i grawerowany pierścień
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline=world.edge, width=3, tags=tag)
+        self.create_oval(
+            cx - r * 0.945, cy - r * 0.945, cx + r * 0.945, cy + r * 0.945,
+            outline=mix(world.edge, world.shine, 0.45), width=1, tags=tag,
+        )
+        ring = r * 0.72
+        self.create_oval(
+            cx - ring, cy - ring, cx + ring, cy + ring,
+            outline=mix(world.coin, world.dark, 0.50), width=2, tags=tag,
+        )
+        inner = r * 0.655
+        self.create_oval(
+            cx - inner + 1, cy - inner + 1, cx + inner + 1, cy + inner + 1,
+            outline=mix(world.shine, world.coin, 0.55), width=1, tags=tag,
+        )
+
+        # 6. łuki odbitego światła: jasny u góry-lewej, ciemny u dołu-prawej
+        self.create_arc(
+            cx - r * 0.88, cy - r * 0.88, cx + r * 0.88, cy + r * 0.88,
+            start=104, extent=96, style=tk.ARC,
+            outline=mix(world.shine, "#ffffff", 0.30), width=3, tags=tag,
+        )
+        self.create_arc(
+            cx - r * 0.88, cy - r * 0.88, cx + r * 0.88, cy + r * 0.88,
+            start=252, extent=66, style=tk.ARC,
+            outline=mix(world.edge, world.dark, 0.35), width=2, tags=tag,
+        )
+
+        # 7. gwiazda z embossem: ciemna kopia przesunięta w dół, potem lico i błysk
+        star = star_points(cx, cy, r * 0.47, r * 0.195)
+        depth = max(1.2, r * 0.030)
+        emboss = [value + (depth * 0.55 if index % 2 == 0 else depth) for index, value in enumerate(star)]
+        self.create_polygon(emboss, fill=mix(world.star, world.dark, 0.55), outline="", tags=tag)
+        self.create_polygon(
+            star, fill=world.star, outline=mix(world.star, world.dark, 0.30), width=1, tags=tag
+        )
+
+        # 8. iskry wokół monety: czteroramienne gwiazdki zamiast płaskich kropek
+        for angle, distance, dot in ((-0.95, 1.14, 5.0), (2.35, 1.18, 3.4), (4.02, 1.12, 6.0)):
             spark_x = cx + math.cos(angle) * r * distance
             spark_y = cy + math.sin(angle) * r * distance
+            self.create_polygon(
+                star_points(spark_x, spark_y, dot, dot * 0.28, 4),
+                fill=mix(world.shine, "#ffffff", 0.35), outline="", tags=tag,
+            )
             self.create_oval(
-                spark_x - dot, spark_y - dot, spark_x + dot, spark_y + dot,
-                fill=world.shine, outline="", tags="coin",
+                spark_x - dot * 0.30, spark_y - dot * 0.30,
+                spark_x + dot * 0.30, spark_y + dot * 0.30,
+                fill="#ffffff", outline="", tags=tag,
             )
 
     # --- unoszące się liczby ---
 
     def float_text(self, text: str, x: float, y: float, color: str = GOLD_SOFT) -> None:
+        """Unosząca się liczba z cieniem - cień i lico ruszają się razem."""
         x += random.randint(-16, 16)
         y = min(max(y, 40), self._size - 40)
-        item = self.create_text(
-            x, y, text=text, fill=color, font=(FONT, 15, "bold"), tags="float"
+        self._float_seq += 1
+        group = f"float-{self._float_seq}"
+        self.create_text(
+            x + 1, y + 2, text=text, fill="#05080f",
+            font=(FONT, 15, "bold"), tags=("float", group),
         )
-        self._rise(item, 10)
+        self.create_text(
+            x, y, text=text, fill=color,
+            font=(FONT, 15, "bold"), tags=("float", group),
+        )
+        self._rise(group, 10)
 
     def _rise(self, item: int, steps: int) -> None:
         if not self.winfo_exists() or not self.find_withtag(item):
@@ -3026,19 +3100,28 @@ class ProgressBar(tk.Canvas):
             self._draw()
 
     def _draw(self) -> None:
+        """Zaokrąglony pasek: tor w kolorze linii, złote wypełnienie i połysk."""
         self.delete("all")
         width = self.winfo_width()
         height = max(self.winfo_height(), self._height)
         if width <= 1:
             return
-        self.create_rectangle(0, 0, width, height, fill=LINE, outline="")
+        middle = height / 2
+        cap = height / 2
+        self.create_line(cap, middle, width - cap, middle, fill=LINE, width=height, capstyle="round")
         filled = width * self._ratio
-        if filled > 0:
-            self.create_rectangle(0, 0, filled, height, fill=self._color, outline="")
-            if height >= 6:
-                self.create_rectangle(
-                    0, 0, filled, max(1, height // 3), fill=lighten(self._color, 0.35), outline=""
-                )
+        if filled <= 0:
+            return
+        if filled < height:
+            self.create_oval(cap - cap, 0, cap + cap, height, fill=self._color, outline="")
+            return
+        self.create_line(
+            cap, middle, filled - cap, middle, fill=self._color, width=height, capstyle="round"
+        )
+        self.create_line(
+            cap, middle - height * 0.22, filled - cap, middle - height * 0.22,
+            fill=lighten(self._color, 0.45), width=max(1, int(height * 0.28)), capstyle="round",
+        )
 
 
 # ------------------------------------------------------ przewijana lista ---
@@ -3077,14 +3160,29 @@ class GoldSlider(tk.Canvas):
         return int(round(max(0.0, min(1.0, (x - 11) / self._span)) * 100))
 
     def _draw(self) -> None:
+        """Złoty tor z połyskiem i gałka z poświatą, cieniem i refleksem."""
         self.delete("all")
-        middle = 15
+        middle = 16
         knob = self._knob_x()
-        self.create_line(11, middle, 11 + self._span, middle, fill=LINE, width=8, capstyle="round")
+        end = 11 + self._span
+        self.create_line(11, middle, end, middle, fill=LINE, width=8, capstyle="round")
         if knob > 12:
             self.create_line(11, middle, knob, middle, fill=GOLD, width=8, capstyle="round")
-        self.create_oval(knob - 10, middle - 10, knob + 10, middle + 10, fill=CHIP_BG, outline="")
-        self.create_oval(knob - 7, middle - 7, knob + 7, middle + 7, fill=GOLD_SOFT, outline=GOLD, width=2)
+            self.create_line(
+                11, middle - 2, knob, middle - 2,
+                fill=lighten(GOLD, 0.38), width=2, capstyle="round",
+            )
+        self.create_oval(
+            knob - 12, middle - 12, knob + 12, middle + 12,
+            outline=mix(CHIP_BG, GOLD, 0.30), width=1,
+        )
+        self.create_oval(knob - 10, middle - 8, knob + 10, middle + 12, fill="#05080f", outline="")
+        self.create_oval(knob - 9, middle - 10, knob + 9, middle + 8, fill=CHIP_BG, outline="")
+        self.create_oval(knob - 8, middle - 9, knob + 8, middle + 7, fill=GOLD_SOFT, outline=GOLD, width=2)
+        self.create_oval(
+            knob - 5, middle - 7, knob + 1, middle - 2,
+            fill=mix(GOLD_SOFT, "#ffffff", 0.70), outline="",
+        )
 
     def set_value(self, value: int) -> None:
         value = max(0, min(100, int(value)))
@@ -3205,15 +3303,26 @@ class IconBadge(tk.Canvas):
         self._draw()
 
     def _draw(self) -> None:
+        """Kolorowy medalik: delikatny gradient, jasny łuk i cień pod symbolem."""
         size = self._size
         self.configure(bg=self._bg)
         self.delete("all")
         pad = 2
-        self.create_oval(pad, pad, size - pad, size - pad, fill=CHIP_BG, outline=self._color, width=1)
-        self.create_text(
-            size / 2, size / 2, text=self._glyph, fill=self._color,
-            font=(FONT, max(8, int(size * 0.42)), "bold"),
+        self.create_oval(
+            pad, pad, size - pad, size - pad,
+            fill=mix(CHIP_BG, self._color, 0.12), outline=self._color, width=1,
         )
+        self.create_arc(
+            pad + 2, pad + 2, size - pad - 2, size - pad - 2,
+            start=108, extent=104, style=tk.ARC,
+            outline=mix(self._color, "#ffffff", 0.45), width=1,
+        )
+        font = (FONT, max(8, int(size * 0.42)), "bold")
+        self.create_text(
+            size / 2 + 0.7, size / 2 + 1, text=self._glyph,
+            fill=mix(self._color, "#000000", 0.45), font=font,
+        )
+        self.create_text(size / 2, size / 2, text=self._glyph, fill=self._color, font=font)
 
 
 def rounded_rect(
@@ -3381,9 +3490,22 @@ class BuyButton(tk.Canvas):
 
         rounded_rect(self, x1, y1, x2, y2, radius, fill=fill, outline=outline, width=1)
         if self._ready:
-            self.create_line(
-                x1 + radius * 0.8, y1 + 2.5, x2 - radius * 0.8, y1 + 2.5,
-                fill=lighten(fill, 0.45), width=1,
+            # szkło: jasny łuk u góry i delikatne przyciemnienie u dołu kapsułki
+            self.create_arc(
+                x1 + radius * 0.30, y1 + 1.5, x2 - radius * 0.30, y1 + (y2 - y1) * 0.66,
+                start=16, extent=148, style=tk.ARC,
+                outline=mix(fill, "#ffffff", 0.55), width=1,
+            )
+            self.create_arc(
+                x1 + radius * 0.30, y1 + (y2 - y1) * 0.38, x2 - radius * 0.30, y2 - 1.5,
+                start=196, extent=148, style=tk.ARC,
+                outline=mix(fill, "#000000", 0.20), width=1,
+            )
+        else:
+            self.create_arc(
+                x1 + 6, y1 + 2, x2 - 6, y1 + (y2 - y1) * 0.58,
+                start=14, extent=152, style=tk.ARC,
+                outline=mix(fill, "#ffffff", 0.10), width=1,
             )
         self.create_text(
             (x1 + x2) / 2, y1 + (y2 - y1) / 2 + 0.5,
@@ -3752,20 +3874,54 @@ class GoldenCoin(tk.Canvas):
         self.bind("<Button-1>", lambda _event: self._command())
 
     def _draw(self) -> None:
+        """Mała złota moneta: gradient, rant, wytłoczona gwiazda i wirujący błysk."""
         size = self.SIZE
         self.delete("all")
-        glow = 2.0 + 2.0 * math.sin(self._phase)
+        cx = cy = size / 2
+        r = size * 0.335
+        pulse = 0.5 + 0.5 * math.sin(self._phase)
+
+        for index, spread in enumerate((0.42, 0.26, 0.13)):
+            glow = r * (1.0 + spread + 0.05 * pulse)
+            self.create_oval(
+                cx - glow, cy - glow, cx + glow, cy + glow,
+                outline=mix(PANEL, GOLD, 0.10 + index * 0.08 + 0.10 * pulse), width=1,
+            )
+
         self.create_oval(
-            3, 3, size - 3, size - 3, fill="", outline=mix(PANEL, GOLD, 0.45), width=2
+            cx - r * 0.98, cy - r * 0.70, cx + r * 0.98, cy + r * 1.22,
+            fill=mix(PANEL, "#000000", 0.55), outline="",
         )
-        self.create_oval(8, 8, size - 8, size - 8, fill=GOLD, outline=GOLD_SOFT, width=2)
-        self.create_oval(15, 15, size - 15, size - 15, fill="", outline="#b8860b", width=2)
+        for index in range(12):
+            step = index / 11
+            radius = r * (1.0 - 0.62 * step)
+            ox = cx - r * 0.07 * step
+            oy = cy - r * 0.11 * step
+            if step < 0.5:
+                color = mix("#8a6a10", "#f5c542", 0.35 + (step / 0.5) * 0.65)
+            else:
+                color = mix("#f5c542", "#fff3c4", ((step - 0.5) / 0.5) * 0.9)
+            self.create_oval(ox - radius, oy - radius, ox + radius, oy + radius, fill=color, outline="")
+
+        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#b8860b", width=2)
         self.create_oval(
-            10 - glow, 10 - glow, size - 10 + glow, size - 10 + glow,
-            fill="", outline=mix(PANEL, GOLD_SOFT, 0.30), width=1,
+            cx - r * 0.70, cy - r * 0.70, cx + r * 0.70, cy + r * 0.70,
+            outline=mix("#b8860b", "#ffefb0", 0.35), width=1,
         )
-        self.create_text(
-            size / 2, size / 2 + 1, text="★", font=(FONT, 14, "bold"), fill="#7a5a08"
+        star = star_points(cx, cy, r * 0.46, r * 0.19)
+        self.create_polygon([value + 1.2 for value in star], fill="#8a6a10", outline="")
+        self.create_polygon(star, fill="#a8750a", outline="")
+        self.create_oval(
+            cx - r * 0.26, cy - r * 0.42, cx - r * 0.06, cy - r * 0.22,
+            fill="#e8c46a", outline="",
+        )
+
+        angle = self._phase * 0.9
+        glint_x = cx + math.cos(angle) * r * 0.80
+        glint_y = cy + math.sin(angle) * r * 0.80
+        glint = 3.2 + 1.6 * pulse
+        self.create_polygon(
+            star_points(glint_x, glint_y, glint, glint * 0.25, 4), fill="#fff6d0", outline=""
         )
 
     def start(self) -> None:
@@ -3773,8 +3929,14 @@ class GoldenCoin(tk.Canvas):
         self._pulse()
 
     def _pulse(self) -> None:
+        self._job = None
+        if not self.winfo_exists():
+            return  # okno przebudowane w trakcie animacji - nic już nie rysujemy
         self._phase += 0.5
-        self._draw()
+        try:
+            self._draw()
+        except tk.TclError:  # pragma: no cover - okno zamknięte
+            return
         try:
             self._job = self.after(120, self._pulse)
         except tk.TclError:  # pragma: no cover - okno zamknięte
@@ -3793,7 +3955,7 @@ class GoldenCoin(tk.Canvas):
 
 
 class ToggleSwitch(tk.Canvas):
-    """Przełącznik włącz/wyłącz rysowany na Canvasie."""
+    """Przełącznik włącz/wyłącz: złoty tor, miękka poświata i płynna gałka."""
 
     def __init__(
         self,
@@ -3805,32 +3967,80 @@ class ToggleSwitch(tk.Canvas):
         super().__init__(
             parent, width=48, height=24, bg=bg, highlightthickness=0, bd=0, cursor="hand2"
         )
-        self._value = value
+        self._value = bool(value)
         self._command = command
+        self._pos = 1.0 if self._value else 0.0
+        self._hover = False
+        self._job: str | None = None
         self.bind("<Button-1>", self._toggle)
+        self.bind("<Enter>", lambda _event: self._set_hover(True))
+        self.bind("<Leave>", lambda _event: self._set_hover(False))
         self._draw()
 
     def set(self, value: bool) -> None:
+        value = bool(value)
         if value == self._value:
             return
         self._value = value
-        self._draw()
+        self._ensure_motion()
+
+    def _set_hover(self, on: bool) -> None:
+        if on != self._hover:
+            self._hover = on
+            self._draw()
 
     def _toggle(self, _event: tk.Event) -> None:
         self._value = not self._value
-        self._draw()
+        self._ensure_motion()
         self._command(self._value)
 
+    def _ensure_motion(self) -> None:
+        if self._job is None and self.winfo_exists():
+            self._job = self.after(12, self._tick)
+
+    def _tick(self) -> None:
+        self._job = None
+        if not self.winfo_exists():
+            return
+        target = 1.0 if self._value else 0.0
+        self._pos += (target - self._pos) * 0.32
+        if abs(target - self._pos) < 0.02:
+            self._pos = target
+        self._draw()
+        if self._pos != target and self.winfo_exists():
+            self._job = self.after(12, self._tick)
+
     def _draw(self) -> None:
+        """Tor (kapsułka) z poświatą i gałka z cieniem oraz refleksem."""
         self.delete("all")
-        track = GOLD if self._value else "#243250"
-        self.create_oval(1, 2, 23, 22, fill=track, outline="")
-        self.create_oval(25, 2, 47, 22, fill=track, outline="")
-        self.create_rectangle(12, 2, 36, 22, fill=track, outline="")
-        knob = 36 if self._value else 12
+        middle = 12
+        pos = max(0.0, min(1.0, self._pos))
+        track = mix("#243250", GOLD, pos)
+        if self._hover:
+            track = lighten(track, 0.10)
+        if pos > 0.03:
+            self.create_line(
+                12, middle, 36, middle,
+                fill=mix(PANEL, GOLD, 0.26 * pos), width=26, capstyle="round",
+            )
+        self.create_line(12, middle, 36, middle, fill=track, width=20, capstyle="round")
+        self.create_line(
+            13, middle - 5, 35, middle - 5,
+            fill=mix(track, "#ffffff", 0.18), width=6, capstyle="round",
+        )
+        knob = 12 + 24 * pos
+        self.create_oval(knob - 9, middle - 7, knob + 9, middle + 11, fill="#05080f", outline="")
         self.create_oval(
-            knob - 9, 3, knob + 9, 21,
-            fill="#f4f7ff" if self._value else "#8b96bb", outline="",
+            knob - 9, middle - 10, knob + 9, middle + 8,
+            fill=mix("#8b96bb", "#eef4ff", pos), outline="",
+        )
+        self.create_oval(
+            knob - 9, middle - 10, knob + 9, middle + 8,
+            outline=mix("#5c6784", GOLD, pos), width=1,
+        )
+        self.create_oval(
+            knob - 5, middle - 7, knob + 2, middle - 2,
+            fill=mix("#c9d4ee", "#ffffff", pos), outline="",
         )
 
 
@@ -4122,6 +4332,7 @@ class ClickerApp:
         self._shown_coins = self.state.coins
         self._star_phase = 0.0
         self._stars: list[tuple[int, float, float]] = []
+        self._star_job: str | None = None
         self._underline_target: tuple[float, float] = (0.0, 0.0)
         self.update_status: tk.Label | None = None
         self.update_entry: tk.Entry | None = None
@@ -5248,6 +5459,11 @@ class ClickerApp:
                 16, 8, image=self._logo_art, anchor="nw", tags="ui"
             )
 
+        # cień pod tytułem - napis przestaje być płaską naklejką na tle
+        self.backdrop.create_text(
+            138, 16, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
+            fill="#05080f", tags="ui",
+        )
         self._title_item = self.backdrop.create_text(
             136, 12, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
             fill=GOLD_SOFT, tags="ui",
@@ -5349,12 +5565,15 @@ class ClickerApp:
         self.backdrop.tag_raise("ui")
 
     def _animate_stars(self) -> None:
+        self._star_job = None
+        if not self.root.winfo_exists():
+            return
         if self.state.settings.get("animations", True):
             self._star_phase += 0.09
             for item, phase, speed in self._stars:
                 glow = 0.15 + 0.75 * (0.5 + 0.5 * math.sin(self._star_phase * speed + phase))
                 self.backdrop.itemconfigure(item, fill=mix("#0e1728", "#dfe8ff", glow))
-        self.root.after(90, self._animate_stars)
+        self._star_job = self.root.after(90, self._animate_stars)
 
     def _build_arena(self) -> None:
         arena = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
@@ -5529,7 +5748,7 @@ class ClickerApp:
     def _button(
         self, parent: tk.Misc, text: str, command: Callable[[], None], fg: str = GOLD
     ) -> tk.Button:
-        return tk.Button(
+        button = tk.Button(
             parent,
             text=text,
             command=command,
@@ -5546,6 +5765,15 @@ class ClickerApp:
             padx=8,
             pady=7,
         )
+        # delikatne rozjaśnienie pod kursorem - przycisk "żyje" także poza shopem
+        button.bind(
+            "<Enter>",
+            lambda _event: button.configure(bg=BUTTON_BG_ACTIVE)
+            if str(button.cget("state")) == "normal"
+            else None,
+        )
+        button.bind("<Leave>", lambda _event: button.configure(bg=BUTTON_BG))
+        return button
 
     def _build_shop(self) -> None:
         shop = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
@@ -8522,6 +8750,7 @@ class ClickerApp:
 
     def _effective_count(self, upgrade: Upgrade) -> int:
         if self.buy_mode is None:
+            # zero sztuk = nie stać nawet na jedną: pokazujemy cenę jednej, nie "×0 · 0"
             return max(1, affordable_count(upgrade, self.state.levels[upgrade.id], self.state.coins))
         return self.buy_mode
 
@@ -8770,8 +8999,14 @@ class ClickerApp:
     def _tick_golden(self) -> None:
         now = time.time()
         if self._golden_visible:
+            if self._modal is not None:
+                # okno na wierzchu zasłania monetę - czas jej życia nie może uciekać
+                self._golden_hide_at = max(self._golden_hide_at, now + 0.2)
+                return
             if now >= self._golden_hide_at:
                 self._hide_golden()
+            return
+        if self._modal is not None:
             return
         if now >= self._golden_next:
             self._spawn_golden()
@@ -8799,6 +9034,7 @@ class ClickerApp:
         self.audio.play("boost")
         self.coin.pop()
         self.coin.ripple()
+        self.coin.burst(self.coin._size / 2, self.coin._size / 2, GOLD_SOFT, 18)
         self._after_change()
         save_state(self.state)
         if self.state.account.get("token"):
@@ -9048,7 +9284,7 @@ class ClickerApp:
 
     def _tick(self) -> None:
         now = time.perf_counter()
-        delta = min(now - self._last_tick, 5.0)
+        delta = min(max(now - self._last_tick, 0.0), 5.0)
         self._last_tick = now
 
         self.state.playtime += delta
@@ -9132,7 +9368,17 @@ class ClickerApp:
         if self._toast_job is not None:
             self.root.after_cancel(self._toast_job)
             self._toast_job = None
+        # stara pętla gwiazd rysowałaby po zniszczonym canvasie i dublowała animację
+        if self._star_job is not None:
+            try:
+                self.root.after_cancel(self._star_job)
+            except tk.TclError:
+                pass
+            self._star_job = None
         current = getattr(self, "_current_tab", "upgrades")
+        golden = getattr(self, "golden_coin", None)
+        if golden is not None:
+            golden.stop()
         for child in self.root.winfo_children():
             child.destroy()
         self._modal = None
@@ -9190,6 +9436,7 @@ class ClickerApp:
         self._logo_art = None
         self._stars = []
         self._build()
+        self._animate_stars()
         self._select_tab(current)
         self.refresh()
         self._refresh_account_ui()
@@ -9228,7 +9475,12 @@ class ClickerApp:
                 account_push(token, state_to_dict(self.state), time.time(), timeout=2.5)
             except AccountError:
                 pass
-        self.audio.close()
+        audio = getattr(self, "audio", None)
+        if audio is not None:
+            try:
+                audio.close()
+            except (tk.TclError, OSError):
+                pass
         self.root.destroy()
 
 
