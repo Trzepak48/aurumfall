@@ -8790,7 +8790,7 @@ class ClickerApp:
             button.grid(row=0, column=1, rowspan=4, padx=(8, 12), pady=8)
             widgets[perk.id] = (status, button, effect)
 
-        render()
+        paint()
         self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
             anchor="w", pady=(14, 0)
         )
