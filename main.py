@@ -154,6 +154,17 @@ CREATOR_BONUS_SECONDS = 600.0
 ACHIEVEMENT_BONUS = 0.01
 QUEST_BONUS = 0.005
 
+# --- gemy i kosmetyki -----------------------------------------------------
+# Gemy to druga waluta: nie kupuje się nimi ulepszeń, tylko wygląd profilu.
+# Źródła są ograniczone (rebirth, osiągnięcia, złote monety), więc ceny
+# kosmetyków są małe, a zdobyte przedmioty zostają na stałe.
+GEM_START = 30        # startowa sakiewka, żeby sklep nie był pusty na starcie
+GEM_REBIRTH = 1       # za każdy punkt prestiżu zdobyty w rebirthcie
+GEM_ACHIEVEMENT = 2   # za każde odblokowane osiągnięcie
+GEM_GOLDEN = 1        # za każdą złotą monetę
+DEFAULT_AVATAR = "explorer"
+AVATAR_BG_FRAMES = 6
+
 OFFLINE_EFFICIENCY = 0.35
 OFFLINE_MAX_SECONDS = 2 * 3600
 
@@ -191,8 +202,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.4.0"
-BUILD_DATE = "2026-12-01"
+GAME_VERSION = "2.7.0"
+BUILD_DATE = "2026-12-04"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -1316,6 +1327,14 @@ class GameState:
     weekly_done: bool = False
     # onboarding: numer kroku (99 = wyłączony)
     onboard: int = 0
+    # kosmetyki profilu: gemy, kupione przedmioty i założony wygląd
+    gems: int = GEM_START
+    owned_cosmetics: list[str] = field(default_factory=list)
+    look: dict[str, str] = field(
+        default_factory=lambda: {
+            "avatar": DEFAULT_AVATAR, "overlay": "", "held": "", "aura": "", "pet": "", "bg": ""
+        }
+    )
     # name + token urządzenia + czas ostatniej synchronizacji; puste = gra bez konta
     account: dict[str, object] = field(default_factory=dict)
     # wydarzenia serwerowe: mnożniki żyją tylko w pamięci, a quest eventowy ma
@@ -1364,6 +1383,60 @@ class GameState:
         self.settings["lang"] = (
             "en" if str(self.settings.get("lang", "pl")).lower().startswith("en") else "pl"
         )
+        self.normalize_cosmetics()
+
+    # --- kosmetyki ---
+
+    def normalize_cosmetics(self) -> None:
+        """Naprawia gemy, listę zakupów i założony wygląd po wczytaniu zapisu."""
+        try:
+            self.gems = max(0, min(1_000_000_000, int(self.gems)))
+        except (TypeError, ValueError):
+            self.gems = GEM_START
+        known = {item.id for item in COSMETICS}
+        clean: list[str] = []
+        for cid in self.owned_cosmetics:
+            if isinstance(cid, str) and cid in known and cid != DEFAULT_AVATAR and cid not in clean:
+                clean.append(cid)
+        self.owned_cosmetics = clean
+        look = self.look if isinstance(self.look, dict) else {}
+        chosen = {
+            "avatar": DEFAULT_AVATAR, "overlay": "", "held": "", "aura": "", "pet": "", "bg": ""
+        }
+        for kind in ("avatar", "overlay", "held", "aura", "pet", "bg"):
+            cid = look.get(kind)
+            item = COSMETIC_BY_ID.get(cid) if isinstance(cid, str) else None
+            if item is not None and item.kind == kind and self.owns_cosmetic(item):
+                chosen[kind] = item.id
+        self.look = chosen
+
+    def owns_cosmetic(self, item: Cosmetic) -> bool:
+        return item.price <= 0 or item.id in self.owned_cosmetics
+
+    def buy_cosmetic(self, item: Cosmetic) -> int:
+        """Kupuje przedmiot za gemy; zwraca wydane gemy albo 0, gdy brakuje środków."""
+        if self.owns_cosmetic(item) or item.price <= 0 or self.gems < item.price:
+            return 0
+        self.gems -= item.price
+        self.owned_cosmetics.append(item.id)
+        return item.price
+
+    def equip_cosmetic(self, item: Cosmetic) -> bool:
+        if not self.owns_cosmetic(item):
+            return False
+        self.look[item.kind] = item.id
+        return True
+
+    def clear_cosmetic(self, kind: str) -> None:
+        """Zdejmuje nakładkę, trzymany przedmiot, aurę, maskotkę albo tło."""
+        if kind in ("overlay", "held", "aura", "pet", "bg"):
+            self.look[kind] = ""
+
+    def equipped(self, kind: str) -> Cosmetic | None:
+        item = COSMETIC_BY_ID.get(str(self.look.get(kind) or ""))
+        if item is not None and item.kind == kind and self.owns_cosmetic(item):
+            return item
+        return None
 
     # --- sily ---
 
@@ -1686,6 +1759,7 @@ class GameState:
         if gain < 1:
             return 0
         self.prestige += gain
+        self.gems += gain * GEM_REBIRTH  # rebirth płaci też gemami na kosmetyki
         self.coins = 0.0
         self.run_earned = 0.0
         self.world_id = "earth"  # światy cofają się razem z życiem
@@ -1707,6 +1781,8 @@ class GameState:
             if achievement.id not in self.achievements and achievement.test(self):
                 self.achievements.append(achievement.id)
                 fresh.append(achievement)
+        if fresh:
+            self.gems += GEM_ACHIEVEMENT * len(fresh)
         return fresh
 
     def check_quests(self) -> list[Quest]:
@@ -1738,6 +1814,9 @@ class GameState:
         self.worlds = ["earth"]
         self.achievements = []
         self.quests = []
+        self.gems = GEM_START
+        self.owned_cosmetics = []
+        self.look = {"avatar": DEFAULT_AVATAR, "overlay": "", "bg": ""}
         self.golden = 0
         self.golden_until = 0.0
         self.onboard = 0
@@ -2249,6 +2328,27 @@ def parse_state(raw: object) -> GameState:
     if raw.get("event_done") is True:
         state.event_done = True
 
+    gems = raw.get("gems")
+    if isinstance(gems, (int, float)) and not isinstance(gems, bool) and math.isfinite(gems):
+        # ujemne gemy z ręcznie zmienionego pliku nie mogą dać darmowej sakiewki
+        state.gems = max(0, int(gems))
+
+    owned = raw.get("owned_cosmetics")
+    if isinstance(owned, list):
+        known_cosmetics = {item.id for item in COSMETICS}
+        state.owned_cosmetics = [
+            cid
+            for cid in owned
+            if isinstance(cid, str) and cid in known_cosmetics and cid != DEFAULT_AVATAR
+        ]
+
+    look = raw.get("look")
+    if isinstance(look, dict):
+        for kind in ("avatar", "overlay", "held", "aura", "pet", "bg"):
+            cid = look.get(kind)
+            if isinstance(cid, str) and cid in COSMETIC_BY_ID:
+                state.look[kind] = cid
+
     settings = raw.get("settings")
     if isinstance(settings, dict):
         for key, default in DEFAULT_SETTINGS.items():
@@ -2259,6 +2359,8 @@ def parse_state(raw: object) -> GameState:
                 state.settings[key] = value.strip()[:300]
             elif isinstance(value, (int, float)) and not isinstance(value, bool):
                 state.settings[key] = int(max(0, min(100, value)))
+
+    state.normalize_cosmetics()
 
     account = raw.get("account")
     if isinstance(account, dict):
@@ -2317,6 +2419,9 @@ def state_to_dict(state: GameState) -> dict:
         "weekly_base": state.weekly_base,
         "weekly_done": state.weekly_done,
         "onboard": state.onboard,
+        "gems": state.gems,
+        "owned_cosmetics": state.owned_cosmetics,
+        "look": state.look,
         "settings": state.settings,
     }
 
@@ -2480,6 +2585,144 @@ BADGES: dict[str, tuple[str, str, str, str, str]] = {
     "beta": ("Beta Tester", "β", "#0f2b3c", "#c8f0ff", "#37b6e6"),
 }
 BADGE_ORDER = ("owner", "og", "partner", "beta")
+
+
+# ------------------------------------------------------ kosmetyki profilu ---
+
+
+@dataclass(frozen=True)
+class Cosmetic:
+    """Przedmiot kosmetyczny: portret, nakładka, trzymany przedmiot albo tło awatara."""
+
+    id: str
+    kind: str  # avatar | overlay | bg
+    price: int  # w gemach; 0 = domyślny, zawsze dostępny
+    name: str
+    en: str
+
+
+COSMETICS: tuple[Cosmetic, ...] = (
+    # portrety
+    Cosmetic("explorer", "avatar", 0, "Odkrywca", "Explorer"),
+    Cosmetic("comet", "avatar", 60, "Kometa", "Comet"),
+    Cosmetic("fox", "avatar", 85, "Kosmiczny lis", "Cosmic fox"),
+    Cosmetic("owl", "avatar", 100, "Astralna sowa", "Astral owl"),
+    Cosmetic("bot", "avatar", 120, "Robocik", "Little bot"),
+    Cosmetic("slime", "avatar", 140, "Galaretka", "Jelly blob"),
+    Cosmetic("panda", "avatar", 150, "Panda", "Panda"),
+    Cosmetic("queen", "avatar", 165, "Gwiezdna królowa", "Star queen"),
+    Cosmetic("alien", "avatar", 175, "Obcy", "Alien"),
+    Cosmetic("knight", "avatar", 190, "Rycerz", "Knight"),
+    Cosmetic("wizard", "avatar", 210, "Mag", "Wizard"),
+    Cosmetic("dragon", "avatar", 240, "Smok", "Dragon"),
+    Cosmetic("bee", "avatar", 110, "Pszczółka", "Little bee"),
+    Cosmetic("phantom", "avatar", 175, "Duch", "Phantom"),
+    Cosmetic("ninja", "avatar", 185, "Ninja", "Ninja"),
+    Cosmetic("yeti", "avatar", 195, "Yeti", "Yeti"),
+    Cosmetic("pirate", "avatar", 200, "Pirat", "Pirate"),
+    Cosmetic("vampire", "avatar", 205, "Wampir", "Vampire"),
+    Cosmetic("pharaoh", "avatar", 215, "Faraon", "Pharaoh"),
+    Cosmetic("unicorn", "avatar", 230, "Jednorożec", "Unicorn"),
+    Cosmetic("hacker", "avatar", 220, "Haker", "Hacker"),
+    Cosmetic("glitch", "avatar", 235, "Glitch", "Glitch"),
+    # nakładki na portret
+    Cosmetic("flower", "overlay", 40, "Kwiatek", "Little flower"),
+    Cosmetic("cat", "overlay", 45, "Kocie uszy", "Cat ears"),
+    Cosmetic("party", "overlay", 50, "Czapeczka", "Party hat"),
+    Cosmetic("horns", "overlay", 55, "Rogi", "Horns"),
+    Cosmetic("phones", "overlay", 65, "Słuchawki", "Headphones"),
+    Cosmetic("halo", "overlay", 70, "Aureola", "Halo"),
+    Cosmetic("antenna", "overlay", 75, "Antenki", "Antennae"),
+    Cosmetic("laurel", "overlay", 90, "Wieniec laurowy", "Laurel wreath"),
+    Cosmetic("crown", "overlay", 95, "Złota korona", "Golden crown"),
+    Cosmetic("visor", "overlay", 110, "Cyber wizjer", "Cyber visor"),
+    Cosmetic("hat", "overlay", 120, "Kapelusz maga", "Wizard hat"),
+    Cosmetic("tiara", "overlay", 130, "Tiara z gwiazd", "Star tiara"),
+    Cosmetic("glasses", "overlay", 45, "Okulary", "Glasses"),
+    Cosmetic("mustache", "overlay", 48, "Wąsy", "Mustache"),
+    Cosmetic("beanie", "overlay", 55, "Czapka zimowa", "Beanie"),
+    Cosmetic("chef", "overlay", 58, "Czapka kucharska", "Chef hat"),
+    Cosmetic("bunny", "overlay", 60, "Uszy króliczka", "Bunny ears"),
+    Cosmetic("santa", "overlay", 70, "Czapka Mikołaja", "Santa hat"),
+    Cosmetic("tophat", "overlay", 75, "Cylinder", "Top hat"),
+    Cosmetic("antlers", "overlay", 85, "Poroże jelenia", "Antlers"),
+    Cosmetic("flamecrown", "overlay", 140, "Płomienna korona", "Flame crown"),
+    Cosmetic("thorncrown", "overlay", 150, "Korona cierniowa", "Thorn crown"),
+    Cosmetic("headset", "overlay", 130, "Zestaw hakera", "Hacker headset"),
+    Cosmetic("vr", "overlay", 150, "Gogle VR", "VR goggles"),
+    # przedmioty trzymane w dłoni
+    Cosmetic("bouquet", "held", 55, "Bukiet", "Bouquet"),
+    Cosmetic("balloon", "held", 60, "Balonik", "Balloon"),
+    Cosmetic("coin", "held", 70, "Złota moneta", "Golden coin"),
+    Cosmetic("lantern", "held", 85, "Latarenka", "Lantern"),
+    Cosmetic("wand", "held", 95, "Różdżka", "Magic wand"),
+    Cosmetic("rocket", "held", 105, "Rakieta", "Rocket"),
+    Cosmetic("crystal", "held", 115, "Kryształ", "Crystal"),
+    Cosmetic("sword", "held", 130, "Mieczyk", "Little sword"),
+    Cosmetic("key", "held", 50, "Klucz", "Key"),
+    Cosmetic("cocoa", "held", 55, "Kubek kakao", "Cocoa mug"),
+    Cosmetic("lollipop", "held", 60, "Lizak", "Lollipop"),
+    Cosmetic("pizza", "held", 65, "Kawałek pizzy", "Pizza slice"),
+    Cosmetic("flag", "held", 75, "Flaga", "Flag"),
+    Cosmetic("umbrella", "held", 90, "Parasol", "Umbrella"),
+    Cosmetic("orb", "held", 100, "Kula kryształowa", "Crystal ball"),
+    Cosmetic("hammer", "held", 110, "Młot", "Hammer"),
+    Cosmetic("fishbowl", "held", 120, "Rybka w kuli", "Fishbowl"),
+    Cosmetic("saber", "held", 160, "Miecz świetlny", "Lightsaber"),
+    Cosmetic("terminal", "held", 140, "Terminal", "Terminal"),
+    Cosmetic("usb", "held", 105, "Pendrive", "USB stick"),
+    # aury wokół portretu
+    Cosmetic("sparks", "aura", 120, "Iskry", "Sparks"),
+    Cosmetic("hearts", "aura", 130, "Serduszka", "Hearts"),
+    Cosmetic("sunbeam", "aura", 140, "Złoty blask", "Golden glow"),
+    Cosmetic("butterflies", "aura", 150, "Motyle", "Butterflies"),
+    Cosmetic("frost", "aura", 160, "Lodowe kryształki", "Frost"),
+    Cosmetic("blaze", "aura", 175, "Płomień", "Blaze"),
+    Cosmetic("shadow", "aura", 190, "Mroczna mgła", "Dark mist"),
+    Cosmetic("thunder", "aura", 220, "Błyskawice", "Thunder"),
+    Cosmetic("code", "aura", 215, "Deszcz kodu", "Code rain"),
+    Cosmetic("scan", "aura", 205, "Skaner", "Scanner"),
+    # maskotki na ramieniu
+    Cosmetic("star", "pet", 140, "Gwiazdka", "Star buddy"),
+    Cosmetic("kitty", "pet", 160, "Koteczek", "Kitty"),
+    Cosmetic("parrot", "pet", 175, "Papuga", "Parrot"),
+    Cosmetic("spirit", "pet", 190, "Duszek", "Little spirit"),
+    Cosmetic("microbot", "pet", 205, "Mini-robot", "Mini bot"),
+    Cosmetic("drakeling", "pet", 240, "Smoczek", "Baby dragon"),
+    Cosmetic("drone", "pet", 235, "Dron", "Drone"),
+    Cosmetic("byte", "pet", 220, "Bajcik", "Byte buddy"),
+    # animowane tła awatara
+    Cosmetic("stars", "bg", 60, "Gwiezdny pył", "Stardust"),
+    Cosmetic("aurora", "bg", 90, "Zorza", "Aurora"),
+    Cosmetic("candy", "bg", 95, "Cukierkowy wir", "Candy swirl"),
+    Cosmetic("fire", "bg", 100, "Żar", "Embers"),
+    Cosmetic("ice", "bg", 110, "Lodowa poświata", "Frost glow"),
+    Cosmetic("nebula", "bg", 120, "Mgławica", "Nebula"),
+    Cosmetic("ocean", "bg", 130, "Ocean", "Ocean"),
+    Cosmetic("gold", "bg", 150, "Złoty wir", "Golden swirl"),
+    Cosmetic("storm", "bg", 165, "Burza", "Storm"),
+    Cosmetic("blizzard", "bg", 95, "Śnieżyca", "Blizzard"),
+    Cosmetic("rainbow", "bg", 105, "Tęcza", "Rainbow"),
+    Cosmetic("meteor", "bg", 120, "Deszcz meteorytów", "Meteor shower"),
+    Cosmetic("amber", "bg", 135, "Bursztyn", "Amber"),
+    Cosmetic("lava", "bg", 150, "Lawa", "Lava"),
+    Cosmetic("blackhole", "bg", 190, "Czarna dziura", "Black hole"),
+    Cosmetic("matrix", "bg", 200, "Matriks", "Matrix"),
+    Cosmetic("cyber", "bg", 210, "Cybergrid", "Cyber grid"),
+)
+COSMETIC_BY_ID: dict[str, Cosmetic] = {item.id: item for item in COSMETICS}
+COSMETIC_KINDS: tuple[tuple[str, str, str], ...] = (
+    ("avatar", "Portrety", "Portraits"),
+    ("overlay", "Nakładki", "Overlays"),
+    ("held", "Trzymane", "Held items"),
+    ("aura", "Aury", "Auras"),
+    ("pet", "Maskotki", "Pets"),
+    ("bg", "Tła awatara", "Avatar backgrounds"),
+)
+
+
+def cosmetic_kind_ids(kind: str) -> list[Cosmetic]:
+    return [item for item in COSMETICS if item.kind == kind]
 
 
 class AccountError(Exception):
@@ -4721,6 +4964,10 @@ class ClickerApp:
         self._players_fetched = 0.0
         self._players_name = ""
         self.profile_vars: dict[str, tk.StringVar] = {}
+        self.avatar_canvas: tk.Canvas | None = None
+        self._avatar_frames: list[tk.PhotoImage] = []
+        self._avatar_job: str | None = None
+        self._cosmetic_cache: dict[tuple[str, int], tk.PhotoImage | None] = {}
         self.players_buttons: dict[str, tk.Button] = {}
         self.board_sort_buttons: dict[str, tk.Button] = {}
         self.volume_slider: GoldSlider | None = None
@@ -5246,6 +5493,8 @@ class ClickerApp:
 
     def _load_cloud(self, data: dict) -> None:
         self._adopt_cloud(data)
+        self._paint_avatar()
+        self._render_profile(None, self._board_data)
         save_state(self.state)
         code = str(self.state.settings.get("lang") or "pl")
         if code != LANG:
@@ -6507,9 +6756,22 @@ class ClickerApp:
         head = tk.Frame(parent, bg=PANEL)
         head.grid(row=0, column=0, sticky="ew", padx=16, pady=(6, 6))
         head.grid_columnconfigure(1, weight=1)
-        tk.Label(
-            head, text="★", font=(FONT, 18, "bold"), fg=GOLD, bg=CHIP_BG, width=2, height=1
-        ).grid(row=0, column=0, rowspan=2, padx=(0, 12), pady=2)
+        # portret z animowanym tłem i nakładką (kosmetyki z gemów)
+        self.avatar_canvas = tk.Canvas(
+            head, width=96, height=96, bg=PANEL, highlightthickness=0, bd=0
+        )
+        self.avatar_canvas.grid(row=0, column=0, rowspan=2, padx=(0, 14), pady=2)
+        self._avatar_bg_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_aura_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_face_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_pet_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_held_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_top_item = self.avatar_canvas.create_image(48, 48, anchor="center")
+        self._avatar_frames: list[tk.PhotoImage] = []
+        self._avatar_phase = 0
+        self._avatar_job = None
+        self._paint_avatar()
+        self._animate_avatar()
         self.profile_name = tk.Label(
             head, text=tr("Grasz bez konta", "Playing without an account"),
             font=(FONT, 14, "bold"), fg=TEXT, bg=PANEL, anchor="w"
@@ -6521,6 +6783,9 @@ class ClickerApp:
         self.profile_since.grid(row=1, column=1, sticky="w")
         self.profile_badges = tk.Frame(head, bg=PANEL)
         self.profile_badges.grid(row=0, column=2, rowspan=2, sticky="e")
+        self._button(
+            head, tr("Kosmetyki ✦", "Cosmetics ✦"), self._open_cosmetics, fg=GOLD
+        ).grid(row=2, column=0, columnspan=3, sticky="e", pady=(4, 0))
 
         scroll = ScrollFrame(parent, bg=PANEL)
         scroll.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=(0, 4))
@@ -6529,6 +6794,7 @@ class ClickerApp:
 
         specs = (
             ("coins", tr("Monety", "Coins")),
+            ("gems", tr("Gemy", "Gems")),
             ("rebirths", tr("Rebirthy", "Rebirths")),
             ("rank", tr("Pozycja w rankingu", "Leaderboard position")),
             ("clicks", tr("Kliknięcia", "Clicks")),
@@ -6602,6 +6868,7 @@ class ClickerApp:
     def _show_players(self, key: str) -> None:
         self._players_view = key
         if key == "profile":
+            self._paint_avatar()
             self.profile_view.tkraise()
         else:
             self.board_view.tkraise()
@@ -6727,6 +6994,10 @@ class ClickerApp:
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
         display = str(data.get("display") or tr("Gracz", "Player"))
         self.profile_name.configure(text=display)
+        if other:
+            self._paint_avatar(data.get("look") if isinstance(data.get("look"), dict) else {})
+        else:
+            self._paint_avatar()
         when = when_text(as_number(data.get("created")), "%d.%m.%Y")
         self.profile_since.configure(
             text=(
@@ -6759,6 +7030,11 @@ class ClickerApp:
             if position > 0:
                 rank = f"{position} / {total}" if total else str(position)
         self.profile_vars["coins"].set(fmt(as_number(data.get("coins"))))
+        if other:
+            other_gems = as_number(data.get("gems"), -1)
+            self.profile_vars["gems"].set(f"✦ {fmt(other_gems)}" if other_gems >= 0 else "—")
+        else:
+            self.profile_vars["gems"].set(f"✦ {fmt(self.state.gems)}")
         self.profile_vars["rebirths"].set(str(int(as_number(data.get("rebirths")))))
         self.profile_vars["rank"].set(rank)
         self.profile_vars["clicks"].set(fmt(as_number(stats.get("clicks"))))
@@ -6773,15 +7049,380 @@ class ClickerApp:
             )
         elif profile is None:
             note = tr(
-                "Zaloguj się, żeby profil i odznaki były widoczne dla innych graczy.",
-                "Log in so your profile and badges are visible to other players.",
+                "Zaloguj się, żeby profil i odznaki były widoczne dla innych graczy. "
+                "Kosmetyki za gemy kupisz przyciskiem «Kosmetyki».",
+                "Log in so your profile and badges are visible to other players. "
+                "Buy gem cosmetics with the «Cosmetics» button.",
             )
         else:
             note = tr(
-                "Profil aktualizuje się przy każdym zapisie postępu na konto.",
-                "The profile updates every time progress is saved to the account.",
+                "Profil aktualizuje się przy każdym zapisie postępu na konto. "
+                "Kosmetyki za gemy kupisz przyciskiem «Kosmetyki».",
+                "The profile updates every time progress is saved to the account. "
+                "Buy gem cosmetics with the «Cosmetics» button.",
             )
         self.profile_note.configure(text=note)
+
+    # --- portret i kosmetyki ---
+
+    def _cosmetic_art(self, name: str, shrink: int = 2) -> tk.PhotoImage | None:
+        """PNG kosmetyku w rozmiarze do pokazania (raz wczytany, potem z cache)."""
+        cache = getattr(self, "_cosmetic_cache", None)
+        if cache is None:
+            cache = {}
+            self._cosmetic_cache = cache
+        key = (name, shrink)
+        if key not in cache:
+            art = load_image(name, cache=False)
+            if art is not None and shrink > 1:
+                art = art.subsample(shrink, shrink)
+            cache[key] = art
+        return cache[key]
+
+    def _avatar_frame_names(self, bg_id: str) -> list[str]:
+        item = COSMETIC_BY_ID.get(bg_id)
+        if item is not None and item.kind == "bg":
+            return [f"avatar_bg_{bg_id}_{index}.png" for index in range(AVATAR_BG_FRAMES)]
+        return ["avatar_bg_default.png"]
+
+    def _compose_avatar(
+        self, canvas: tk.Canvas, size: int, bg_id: str, avatar_id: str, overlay_id: str,
+        held_id: str = "", aura_id: str = "", pet_id: str = "",
+    ) -> list[tk.PhotoImage]:
+        """Rysuje portret (tło + aura + twarz + maskotka + przedmiot + nakładka)."""
+        arts: list[tk.PhotoImage] = []
+        center = size / 2
+        shrink = max(1, round(192 / max(size, 1)))
+        frames = [
+            self._cosmetic_art(name, shrink) for name in self._avatar_frame_names(bg_id)
+        ]
+        frames = [art for art in frames if art is not None]
+        if frames:
+            canvas.create_image(center, center, image=frames[0], anchor="center")
+            arts.append(frames[0])
+        if aura_id:
+            aura = self._cosmetic_art(f"aura_{aura_id}.png", shrink)
+            if aura is not None:
+                canvas.create_image(center, center, image=aura, anchor="center")
+                arts.append(aura)
+        face = self._cosmetic_art(f"avatar_{avatar_id}.png", shrink)
+        if face is not None:
+            canvas.create_image(center, center, image=face, anchor="center")
+            arts.append(face)
+        if pet_id:
+            pet = self._cosmetic_art(f"pet_{pet_id}.png", shrink)
+            if pet is not None:
+                canvas.create_image(center, center, image=pet, anchor="center")
+                arts.append(pet)
+        if held_id:
+            held = self._cosmetic_art(f"held_{held_id}.png", shrink)
+            if held is not None:
+                canvas.create_image(center, center, image=held, anchor="center")
+                arts.append(held)
+        if overlay_id:
+            top = self._cosmetic_art(f"overlay_{overlay_id}.png", shrink)
+            if top is not None:
+                canvas.create_image(center, center, image=top, anchor="center")
+                arts.append(top)
+        return arts
+
+    def _paint_avatar(self, look: dict | None = None) -> None:
+        """Odświeża portret w profilu; `look` pokazuje wygląd innego gracza."""
+        canvas = getattr(self, "avatar_canvas", None)
+        if canvas is None:
+            return
+        try:
+            if not canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        source = look if isinstance(look, dict) else self.state.look
+
+        def pick(kind: str, value: object) -> str:
+            item = COSMETIC_BY_ID.get(str(value or ""))
+            return item.id if item is not None and item.kind == kind else ""
+
+        avatar_id = pick("avatar", source.get("avatar")) or DEFAULT_AVATAR
+        overlay_id = pick("overlay", source.get("overlay"))
+        held_id = pick("held", source.get("held"))
+        aura_id = pick("aura", source.get("aura"))
+        pet_id = pick("pet", source.get("pet"))
+        bg_id = pick("bg", source.get("bg"))
+        self._avatar_frames = [
+            art
+            for art in (self._cosmetic_art(name) for name in self._avatar_frame_names(bg_id))
+            if art is not None
+        ]
+        self._avatar_face = self._cosmetic_art(f"avatar_{avatar_id}.png")
+        self._avatar_aura = (
+            self._cosmetic_art(f"aura_{aura_id}.png") if aura_id else None
+        )
+        self._avatar_pet = (
+            self._cosmetic_art(f"pet_{pet_id}.png") if pet_id else None
+        )
+        self._avatar_held = (
+            self._cosmetic_art(f"held_{held_id}.png") if held_id else None
+        )
+        self._avatar_top = (
+            self._cosmetic_art(f"overlay_{overlay_id}.png") if overlay_id else None
+        )
+        if self._avatar_frames:
+            self._avatar_phase = min(self._avatar_phase, len(self._avatar_frames) - 1)
+            canvas.itemconfigure(self._avatar_bg_item, image=self._avatar_frames[self._avatar_phase])
+        canvas.itemconfigure(
+            self._avatar_aura_item, image=self._avatar_aura if self._avatar_aura is not None else ""
+        )
+        if self._avatar_face is not None:
+            canvas.itemconfigure(self._avatar_face_item, image=self._avatar_face)
+        canvas.itemconfigure(
+            self._avatar_pet_item, image=self._avatar_pet if self._avatar_pet is not None else ""
+        )
+        canvas.itemconfigure(
+            self._avatar_held_item, image=self._avatar_held if self._avatar_held is not None else ""
+        )
+        canvas.itemconfigure(
+            self._avatar_top_item, image=self._avatar_top if self._avatar_top is not None else ""
+        )
+
+    def _animate_avatar(self) -> None:
+        """Klatki tła awatara; pauza, gdy nikt nie patrzy na profil."""
+        self._avatar_job = None
+        canvas = getattr(self, "avatar_canvas", None)
+        if canvas is None:
+            return
+        try:
+            if not canvas.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        animated = bool(self.state.settings.get("animations", True))
+        frames = getattr(self, "_avatar_frames", [])
+        if animated and len(frames) > 1:
+            if getattr(self, "_current_tab", "") == "players" and self._players_view == "profile":
+                self._avatar_phase = (self._avatar_phase + 1) % len(frames)
+                canvas.itemconfigure(self._avatar_bg_item, image=frames[self._avatar_phase])
+        self._avatar_job = self.root.after(150 if animated else 600, self._animate_avatar)
+
+    def _open_cosmetics(self) -> None:
+        """Sklep kosmetyków za gemy: portrety, nakładki i animowane tła."""
+        window = tk.Toplevel(self.root)
+        window.title(tr("Kosmetyki", "Cosmetics"))
+        window.configure(bg=PANEL)
+        window.transient(self.root)
+        window.geometry("806x646")
+        window.minsize(680, 520)
+        tk.Frame(window, bg=GOLD, height=3).pack(fill="x")
+
+        body = tk.Frame(window, bg=PANEL)
+        body.pack(padx=18, pady=(12, 14), fill="both", expand=True)
+
+        head = tk.Frame(body, bg=PANEL)
+        head.pack(fill="x")
+        tk.Label(
+            head, text=tr("Sklep kosmetyczny", "Cosmetics shop"),
+            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
+        ).pack(side="left")
+        gems_label = tk.Label(
+            head, text="", font=(FONT, 12, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=12, pady=3
+        )
+        gems_label.pack(side="right")
+
+        tk.Label(
+            body,
+            text=tr(
+                "Gemy zdobywasz za rebirthy (1 za punkt prestiżu), osiągnięcia (+2) "
+                "i złote monety (+1). Kupione przedmioty zostają na stałe.",
+                "Earn gems from rebirths (1 per rebirth point), achievements (+2) "
+                "and golden coins (+1). Bought items are yours forever.",
+            ),
+            font=(FONT, 8), fg=MUTED, bg=PANEL, wraplength=750,
+            justify="left", anchor="w",
+        ).pack(fill="x", pady=(4, 8))
+
+        scroll = ScrollFrame(body, bg=PANEL)
+        scroll.pack(fill="both", expand=True)
+        grid = scroll.inner
+        grid.grid_columnconfigure(0, weight=1)
+
+        cards: list[tuple[Cosmetic, tk.Label, tk.Button]] = []
+        view = {"tab": "shop"}
+
+        def switch(tab: str) -> None:
+            if view["tab"] == tab:
+                return
+            view["tab"] = tab
+            render()
+
+        bar = tk.Frame(body, bg=PANEL)
+        bar.pack(fill="x", pady=(0, 6))
+        shop_tab = self._button(bar, tr("Sklep", "Shop"), lambda: switch("shop"))
+        shop_tab.pack(side="left")
+        inv_tab = self._button(
+            bar, tr("Ekwipunek", "Inventory"), lambda: switch("inventory"), fg=MUTED
+        )
+        inv_tab.pack(side="left", padx=(6, 0))
+
+        def paint() -> None:
+            gems_label.configure(text=f"✦ {fmt(self.state.gems)}")
+            owned_total = sum(1 for item in COSMETICS if self.state.owns_cosmetic(item))
+            inv_tab.configure(
+                text=tr(f"Ekwipunek ({owned_total})", f"Inventory ({owned_total})"),
+                fg=GOLD if view["tab"] == "inventory" else MUTED,
+            )
+            shop_tab.configure(fg=GOLD if view["tab"] == "shop" else MUTED)
+            in_inventory = view["tab"] == "inventory"
+            for item, status, button in cards:
+                owned = self.state.owns_cosmetic(item)
+                equipped = self.state.equipped(item.kind) is item
+                if equipped:
+                    set_text(status, tr("założone", "equipped"))
+                    status.configure(fg=GOLD_SOFT)
+                    if item.kind == "avatar":
+                        set_text(button, tr("Założony", "In use"))
+                        button.configure(state="disabled", fg=MUTED)
+                    else:
+                        set_text(button, tr("Zdejmij", "Remove"))
+                        button.configure(state="normal", fg=INFO)
+                elif owned:
+                    set_text(status, tr("kupione", "owned"))
+                    status.configure(fg=INFO)
+                    set_text(button, tr("Załóż", "Equip"))
+                    button.configure(state="normal", fg=GOLD)
+                elif in_inventory:
+                    continue
+                else:
+                    set_text(status, f"{item.price} ✦")
+                    status.configure(fg=MUTED)
+                    set_text(button, tr("Kup", "Buy"))
+                    button.configure(
+                        state="normal" if self.state.gems >= item.price else "disabled",
+                        fg=GOLD,
+                    )
+
+        def act(item: Cosmetic) -> None:
+            label = loc(item.name, item.en)
+            message = ""
+            if self.state.owns_cosmetic(item):
+                if self.state.equipped(item.kind) is item and item.kind != "avatar":
+                    self.state.clear_cosmetic(item.kind)
+                    message = tr(f"Zdjęto: {label}", f"Removed: {label}")
+                else:
+                    self.state.equip_cosmetic(item)
+                    message = tr(f"Założono: {label}", f"Equipped: {label}")
+                self.audio.play("buy")
+            else:
+                spent = self.state.buy_cosmetic(item)
+                if not spent:
+                    self.audio.play("error")
+                    self._toast(tr("Za mało gemów", "Not enough gems"))
+                    return
+                self.state.equip_cosmetic(item)
+                self.audio.play("buy")
+                message = tr(
+                    f"Kupiłeś {label} za {spent} ✦", f"Bought {label} for {spent} ✦"
+                )
+            save_state(self.state)
+            self._paint_avatar()
+            self._after_change()
+            if self.state.account.get("token"):
+                self._push_cloud()
+            render()
+            if message:
+                self._toast(message)
+
+        def build_card(parent: tk.Misc, item: Cosmetic, row: int, column: int) -> None:
+            frame = tk.Frame(
+                parent, bg=CARD, highlightthickness=1, highlightbackground=LINE
+            )
+            frame.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
+            frame.grid_columnconfigure(0, weight=1)
+
+            preview = tk.Canvas(
+                frame, width=96, height=96, bg=CARD, highlightthickness=0, bd=0, cursor="hand2"
+            )
+            preview.grid(row=0, column=0, columnspan=2, padx=8, pady=(9, 3))
+            bg_id = item.id if item.kind == "bg" else str(self.state.look.get("bg") or "")
+            avatar_id = (
+                item.id if item.kind == "avatar" else str(self.state.look.get("avatar") or DEFAULT_AVATAR)
+            )
+            overlay_id = (
+                item.id if item.kind == "overlay" else str(self.state.look.get("overlay") or "")
+            )
+            held_id = (
+                item.id if item.kind == "held" else str(self.state.look.get("held") or "")
+            )
+            aura_id = (
+                item.id if item.kind == "aura" else str(self.state.look.get("aura") or "")
+            )
+            pet_id = (
+                item.id if item.kind == "pet" else str(self.state.look.get("pet") or "")
+            )
+            preview.arts = self._compose_avatar(  # type: ignore[attr-defined]
+                preview, 96, bg_id, avatar_id, overlay_id, held_id, aura_id, pet_id
+            )
+
+            name = tk.Label(
+                frame, text=loc(item.name, item.en), font=(FONT, 9, "bold"),
+                fg=TEXT, bg=CARD, anchor="w",
+            )
+            name.grid(row=1, column=0, sticky="w", padx=(10, 4))
+            status = tk.Label(
+                frame, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD, anchor="e"
+            )
+            status.grid(row=1, column=1, sticky="e", padx=(0, 10))
+            button = self._button(frame, "", lambda i=item: act(i), fg=GOLD)
+            button.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 9))
+            cards.append((item, status, button))
+            for widget in (preview, name):
+                widget.bind("<Button-1>", lambda _e, i=item: act(i))
+
+        def render() -> None:
+            cards.clear()
+            for child in grid.winfo_children():
+                child.destroy()
+            in_inventory = view["tab"] == "inventory"
+            row = 0
+            for kind, label_pl, label_en in COSMETIC_KINDS:
+                items = cosmetic_kind_ids(kind)
+                if in_inventory:
+                    items = [item for item in items if self.state.owns_cosmetic(item)]
+                    if not items:
+                        continue
+                heading = tr(label_pl, label_en)
+                if in_inventory:
+                    heading = f"{heading} · {len(items)}"
+                tk.Label(
+                    grid, text=heading, font=(FONT, 11, "bold"),
+                    fg=GOLD_SOFT, bg=PANEL, anchor="w",
+                ).grid(row=row, column=0, sticky="w", padx=12, pady=(14, 2))
+                row += 1
+                holder = tk.Frame(grid, bg=PANEL)
+                holder.grid(row=row, column=0, sticky="ew", padx=6)
+                for column in range(4):
+                    holder.grid_columnconfigure(column, weight=1, uniform="cosmetic")
+                for index, item in enumerate(items):
+                    build_card(holder, item, index // 4, index % 4)
+                row += 1
+            if in_inventory and not cards:
+                tk.Label(
+                    grid,
+                    text=tr(
+                        "Ekwipunek jest pusty — kup przedmioty w sklepie, a pojawią się tutaj.",
+                        "Your inventory is empty — buy items in the shop and they will appear here.",
+                    ),
+                    font=(FONT, 9), fg=MUTED, bg=PANEL, wraplength=700, justify="left",
+                    anchor="w",
+                ).grid(row=row, column=0, sticky="w", padx=14, pady=16)
+            paint()
+
+        render()
+        self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
+            anchor="e", pady=(10, 0)
+        )
+        window.update_idletasks()
+        x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
+        y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
+        window.geometry(f"+{x}+{y}")
 
     def _render_board(self, data: dict) -> None:
         for child in self.board_rows.winfo_children():
@@ -6861,6 +7502,21 @@ class ClickerApp:
         ).grid(row=0, column=0, padx=(8, 6), pady=6)
         badge_box = tk.Frame(row, bg=base)
         badge_box.grid(row=0, column=1, sticky="w", padx=(0, 6))
+        look = player.get("look") if isinstance(player.get("look"), dict) else {}
+        thumb = tk.Canvas(
+            badge_box, width=48, height=48, bg=base, highlightthickness=0, bd=0
+        )
+        thumb.pack(side="left", padx=(0, 7), pady=2)
+        thumb.arts = self._compose_avatar(  # type: ignore[attr-defined]
+            thumb,
+            48,
+            str(look.get("bg") or ""),
+            str(look.get("avatar") or DEFAULT_AVATAR),
+            str(look.get("overlay") or ""),
+            str(look.get("held") or ""),
+            str(look.get("aura") or ""),
+            str(look.get("pet") or ""),
+        )
         # serwer może przysłać tekst zamiast listy — wtedy nie iterujemy liter
         badges = player.get("badges")
         if isinstance(badges, str):
@@ -8134,7 +8790,7 @@ class ClickerApp:
             button.grid(row=0, column=1, rowspan=4, padx=(8, 12), pady=8)
             widgets[perk.id] = (status, button, effect)
 
-        paint()
+        render()
         self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
             anchor="w", pady=(14, 0)
         )
@@ -9347,13 +10003,13 @@ class ClickerApp:
                 f"+{fmt(gain * PRESTIGE_BONUS * 100)}% dochodu na zawsze. "
                 "Monety, ulepszenia i dostęp do światów zostaną wyzerowane - wracasz na Ziemię. "
                 "Punkty wydasz w sklepie prestiżu (Światy → Sklep prestiżu). "
-                f"Osiągnięcia i questy zostają. Kolejny punkt po zebraniu {fmt(threshold)} monet "
-                "w jednym życiu.",
+                f"Dostajesz też {gain} gemów na kosmetyki. Osiągnięcia i questy zostają. "
+                f"Kolejny punkt po zebraniu {fmt(threshold)} monet w jednym życiu.",
                 f"+{fmt(gain * PRESTIGE_BONUS * 100)}% income forever. "
                 "Coins, upgrades and world access reset — you return to Earth. "
                 "Spend the points in the prestige shop (Worlds → Prestige shop). "
-                f"Achievements and quests stay. The next point after {fmt(threshold)} coins "
-                "in one life.",
+                f"You also get {gain} gems for cosmetics. Achievements and quests stay. "
+                f"The next point after {fmt(threshold)} coins in one life.",
             ),
             on_yes=self._do_prestige,
             glyph="★",
@@ -9366,7 +10022,12 @@ class ClickerApp:
         save_state(self.state)
         if gained:
             self.audio.play("prestige")
-            self._toast(tr(f"Rebirth: +{gained} pkt prestiżu", f"Rebirth: +{gained} rebirth points"))
+            self._toast(
+                tr(
+                    f"Rebirth: +{gained} pkt prestiżu · +{gained * GEM_REBIRTH} ✦",
+                    f"Rebirth: +{gained} rebirth points · +{gained * GEM_REBIRTH} ✦",
+                )
+            )
 
     def reset(self) -> None:
         self._ask(
@@ -9432,9 +10093,9 @@ class ClickerApp:
             self._toast(
                 tr(
                     f"Osiągnięcie: {loc(fresh[-1].name, fresh[-1].en)}"
-                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% dochodu)",
+                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% dochodu, +{GEM_ACHIEVEMENT} ✦)",
                     f"Achievement: {loc(fresh[-1].name, fresh[-1].en)}"
-                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% income)",
+                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% income, +{GEM_ACHIEVEMENT} ✦)",
                 )
             )
         self.refresh()
@@ -9538,6 +10199,7 @@ class ClickerApp:
             return
         self._hide_golden()
         self.state.golden += 1
+        self.state.gems += GEM_GOLDEN
         kind = random.choices(("coins", "boost", "mult"), weights=(5, 3, 2))[0]
         if kind == "coins":
             gain = max(250.0, self.state.income_no_boost() * 60.0 * GOLDEN_INCOME_MINUTES)
@@ -9552,6 +10214,7 @@ class ClickerApp:
                 f"Złota moneta: ×{int(GOLDEN_MULTIPLIER)} na {int(GOLDEN_MULTIPLIER_SECONDS)} s",
                 f"Golden coin: ×{int(GOLDEN_MULTIPLIER)} for {int(GOLDEN_MULTIPLIER_SECONDS)} s",
             )
+        text += tr(f" · +{GEM_GOLDEN} ✦", f" · +{GEM_GOLDEN} ✦")
         self.audio.play("golden")
         self.coin.pop()
         self.coin.ripple()
@@ -9831,7 +10494,7 @@ class ClickerApp:
                 )
             )
 
-        self.state.unlock_achievements()
+        fresh = self.state.unlock_achievements()
         done = self.state.check_quests()
         if done:
             quest = done[-1]
@@ -9842,6 +10505,14 @@ class ClickerApp:
                     f" (+{int(QUEST_BONUS * 100)}% dochodu)",
                     f"Quest: {loc(quest.name, quest.en)} +{fmt(quest.reward)} coins"
                     f" (+{int(QUEST_BONUS * 100)}% income)",
+                )
+            )
+        elif fresh:
+            self.audio.play("achieve")
+            self._toast(
+                tr(
+                    f"Osiągnięcie: {loc(fresh[-1].name, fresh[-1].en)} (+{GEM_ACHIEVEMENT} ✦)",
+                    f"Achievement: {loc(fresh[-1].name, fresh[-1].en)} (+{GEM_ACHIEVEMENT} ✦)",
                 )
             )
         self.refresh()
@@ -9897,6 +10568,12 @@ class ClickerApp:
             except tk.TclError:
                 pass
             self._star_job = None
+        if self._avatar_job is not None:
+            try:
+                self.root.after_cancel(self._avatar_job)
+            except tk.TclError:
+                pass
+            self._avatar_job = None
         current = getattr(self, "_current_tab", "upgrades")
         golden = getattr(self, "golden_coin", None)
         if golden is not None:
@@ -9944,6 +10621,8 @@ class ClickerApp:
         self.guide_label = None
         self.daily_header = None
         self._daily_box = None
+        self.avatar_canvas = None
+        self._avatar_frames = []
         self._daily_button_text = ""
         self._guide_step = -1
         self._golden_visible = False
@@ -10006,7 +10685,7 @@ class ClickerApp:
             except (tk.TclError, OSError):
                 pass
         # zaplanowane klatki animacji nie mogą odpalić się po zniszczeniu okna
-        for name in ("_tick_job", "_star_job", "_toast_job", "_underline_job"):
+        for name in ("_tick_job", "_star_job", "_toast_job", "_underline_job", "_avatar_job"):
             job = getattr(self, name, None)
             if job:
                 try:

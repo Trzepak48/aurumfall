@@ -3,7 +3,7 @@
 // (AES-GCM, klucz z ADMIN_KEY) na potrzeby panelu admina, tokeny urzadzen i kopie zapisu.
 // W bazie nie ma hasla w czystej postaci - kopie da sie odczytac tylko z ADMIN_KEY.
 
-const SERVER_VERSION = 13;
+const SERVER_VERSION = 20;
 // odznaki, ktore mozna nadac z panelu admina
 const BADGES = ["owner", "og", "partner", "beta"];
 const BOARD_CACHE_MS = 45_000;
@@ -1114,19 +1114,112 @@ async function badgeMap(env) {
   return map;
 }
 
+// Kopia listy kosmetyków z main.py: tylko te id mogą trafić do profilu i rankingu.
+const AVATAR_IDS = [
+  "explorer", "comet", "fox", "owl", "bot", "slime", "panda", "queen", "alien", "knight", "wizard", "dragon",
+  "bee", "phantom", "ninja", "yeti", "pirate", "vampire", "pharaoh", "unicorn",
+  "hacker", "glitch",
+];
+const OVERLAY_IDS = [
+  "flower", "cat", "party", "horns", "phones", "halo", "antenna", "laurel", "crown", "visor", "hat", "tiara",
+  "glasses", "mustache", "beanie", "chef", "bunny", "santa", "tophat", "antlers", "flamecrown", "thorncrown",
+  "headset", "vr",
+];
+const HELD_IDS = [
+  "bouquet", "balloon", "coin", "lantern", "wand", "rocket", "crystal", "sword",
+  "key", "cocoa", "lollipop", "pizza", "flag", "umbrella", "orb", "hammer", "fishbowl", "saber",
+  "terminal", "usb",
+];
+const AURA_IDS = [
+  "sparks", "hearts", "sunbeam", "butterflies", "frost", "blaze", "shadow", "thunder",
+  "code", "scan",
+];
+const PET_IDS = ["star", "kitty", "parrot", "spirit", "microbot", "drakeling", "drone", "byte"];
+const BG_IDS = [
+  "stars", "aurora", "candy", "fire", "ice", "nebula", "ocean", "gold", "storm",
+  "blizzard", "rainbow", "meteor", "amber", "lava", "blackhole",
+  "matrix", "cyber",
+];
+const COSMETIC_IDS = new Set([...AVATAR_IDS, ...OVERLAY_IDS, ...HELD_IDS, ...AURA_IDS, ...PET_IDS, ...BG_IDS]);
+// przedmioty sezonowe/okolicznościowe: poza swoją kategorią pokazujemy je też
+// w zakładce «Limitowane» panelu admina
+// kazdy event to osobna zakladka w widoku "Limitowane" panelu admina:
+// { id: "zima2026", label: "Zima 2026", items: ["santa", "cocoa"] }
+// Lista jest celowo pusta - wpisz eventy, gdy beda gotowe.
+const LIMITED_EVENTS = [
+  {
+    id: "beta",
+    label: "Beta testy",
+    items: [
+      "hacker", "glitch", // portrety
+      "headset", "vr", // nakladki
+      "terminal", "usb", // trzymane
+      "code", "scan", // aury
+      "drone", "byte", // maskotki
+      "matrix", "cyber", // tla awatara
+    ],
+  },
+];
+const LIMITED_IDS = LIMITED_EVENTS.reduce(
+  (list, event) => list.concat((event.items || []).filter((id) => COSMETIC_IDS.has(id))),
+  [],
+);
+// panel admina pokazuje listę przedmiotów do nadania w podziale na kategorie
+const COSMETIC_GROUPS = [
+  { kind: "avatar", label: "Portrety", items: AVATAR_IDS },
+  { kind: "overlay", label: "Nakładki", items: OVERLAY_IDS },
+  { kind: "held", label: "Trzymane", items: HELD_IDS },
+  { kind: "aura", label: "Aury", items: AURA_IDS },
+  { kind: "pet", label: "Maskotki", items: PET_IDS },
+  { kind: "bg", label: "Tła awatara", items: BG_IDS },
+  { kind: "limited", label: "Limitowane", events: LIMITED_EVENTS, items: LIMITED_IDS },
+];
+
+// Zapis przychodzi od klienta, więc wygląd bierzemy tylko wtedy, gdy gracz
+// naprawdę kupił przedmiot. Bez tego każdy mógłby wpisać w plik obcą koronę.
+function ownedCosmetics(data) {
+  const list = data && Array.isArray(data.owned_cosmetics) ? data.owned_cosmetics : [];
+  return new Set(list.filter((id) => typeof id === "string" && COSMETIC_IDS.has(id)));
+}
+
+function cleanLook(look, owned) {
+  const source = look && typeof look === "object" ? look : {};
+  const has = (kind, value) => {
+    if (typeof value !== "string") return false;
+    if (kind === "avatar" && value === "explorer") return true;
+    return owned.has(value);
+  };
+  return {
+    avatar: AVATAR_IDS.includes(source.avatar) && has("avatar", source.avatar)
+      ? source.avatar
+      : "explorer",
+    overlay: OVERLAY_IDS.includes(source.overlay) && has("overlay", source.overlay)
+      ? source.overlay
+      : "",
+    bg: BG_IDS.includes(source.bg) && has("bg", source.bg) ? source.bg : "",
+    held: HELD_IDS.includes(source.held) && has("held", source.held) ? source.held : "",
+    aura: AURA_IDS.includes(source.aura) && has("aura", source.aura) ? source.aura : "",
+    pet: PET_IDS.includes(source.pet) && has("pet", source.pet) ? source.pet : "",
+  };
+}
+
 // Monety i rebirthy trzymamy w kolumnach `users`, ale stare wpisy mają tam zera
 // (kolumny doszły póżniej). Wtedy bierzemy wartości z zapisu, żeby ranking nie
 // pokazywał 0 graczom z postępem.
 function statsFromSave(raw) {
   try {
     const data = raw ? JSON.parse(raw) : null;
-    if (!data || typeof data !== "object") return { coins: 0, prestige: 0 };
+    if (!data || typeof data !== "object") {
+      return { coins: 0, prestige: 0, gems: 0, look: cleanLook(null, new Set()) };
+    }
     return {
       coins: Math.max(0, Number(data.coins) || 0),
       prestige: Math.max(0, Math.floor(Number(data.prestige) || 0)),
+      gems: Math.max(0, Math.floor(Number(data.gems) || 0)),
+      look: cleanLook(data.look, ownedCosmetics(data)),
     };
   } catch (error) {
-    return { coins: 0, prestige: 0 };
+    return { coins: 0, prestige: 0, gems: 0, look: cleanLook(null, new Set()) };
   }
 }
 
@@ -1168,6 +1261,7 @@ async function handleLeaderboard(request, env) {
       updated: Number(row.updated) || 0,
       created: Number(row.created) || 0,
       badges: badges.get(row.name) || [],
+      look: stats.look,
     };
   });
   rows.sort((left, right) => {
@@ -1193,6 +1287,7 @@ async function handleLeaderboard(request, env) {
         created: row.created,
         updated: row.updated,
         badges: row.badges,
+        look: row.look,
       };
     }
   }
@@ -1223,6 +1318,7 @@ async function handleLeaderboard(request, env) {
         created: Number(row.created) || 0,
         updated: Number(row.updated) || 0,
         badges: badges.get(who) || [],
+        look: stats.look,
       };
     }
   }
@@ -1275,6 +1371,8 @@ async function handleProfile(request, env) {
     updated: Number(row.updated) || 0,
     coins: Number(row.coins) || saveStats.coins,
     rebirths: Number(row.rebirths) || saveStats.prestige,
+    gems: saveStats.gems,
+    look: saveStats.look,
     badges: badges.get(row.name) || [],
     stats: {
       clicks: Math.floor(Number(stats.clicks) || 0),
@@ -1534,6 +1632,115 @@ async function handleAdmin(request, env, route) {
     return json({ exported: Math.floor(Date.now() / 1000), accounts });
   }
 
+  // dopisanie monet, gemów i kosmetyków do zapisu gracza (panel admina)
+  if (route === "grant" && request.method === "POST") {
+    const body = await readJson(request);
+    const name = normalizeName(String(body.name || ""));
+    if (!name) return json({ error: "bad_name" }, 400);
+    const coins = Math.max(0, Math.min(1e15, Math.floor(Number(body.coins) || 0)));
+    const gems = Math.max(0, Math.min(1_000_000_000, Math.floor(Number(body.gems) || 0)));
+    const wanted = (Array.isArray(body.cosmetics) ? body.cosmetics : [])
+      .filter((id) => typeof id === "string" && COSMETIC_IDS.has(id));
+    if (!Number.isFinite(coins) || !Number.isFinite(gems) || (!coins && !gems && !wanted.length)) {
+      return json({ error: "nothing" }, 400);
+    }
+    const user = await env.DB.prepare("SELECT id, name FROM users WHERE name = ?").bind(name).first();
+    if (!user) return json({ error: "no_user" }, 404);
+    const row = await env.DB.prepare("SELECT data, rev FROM saves WHERE user_id = ?")
+      .bind(user.id)
+      .first();
+    let save = {};
+    if (row) {
+      try {
+        save = JSON.parse(row.data) || {};
+      } catch (error) {
+        save = {};
+      }
+    }
+    if (!save || typeof save !== "object" || Array.isArray(save)) save = {};
+    const now = Math.floor(Date.now() / 1000);
+    save.coins = Math.max(0, Number(save.coins) || 0) + coins;
+    // dopisane monety liczą się jak zarobione, inaczej anty-cheat odbiłby
+    // pierwszy prawdziwy zapis gracza po prezencie
+    save.total_earned = Math.max(0, Number(save.total_earned) || 0) + coins;
+    save.gems = Math.max(0, Math.floor(Number(save.gems) || 0)) + gems;
+    const owned = Array.isArray(save.owned_cosmetics)
+      ? save.owned_cosmetics.filter((id) => typeof id === "string")
+      : [];
+    for (const id of wanted) if (!owned.includes(id)) owned.push(id);
+    save.owned_cosmetics = owned;
+    const data = JSON.stringify(save);
+    if (enc(data).length > SAVE_LIMIT) return json({ error: "too_large" }, 413);
+    const rev = (Number(row && row.rev) || 0) + 1;
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO saves (user_id, data, saved_at, rev, updated) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, " +
+          "saved_at = excluded.saved_at, rev = excluded.rev, updated = excluded.updated",
+      ).bind(user.id, data, now, rev, now),
+      env.DB.prepare("UPDATE users SET coins = ?, updated = ? WHERE id = ?").bind(
+        save.coins,
+        now,
+        user.id,
+      ),
+    ]);
+    boardCache = { key: "", at: 0, payload: null };
+    return json({
+      ok: true,
+      coins: save.coins,
+      gems: save.gems,
+      owned: owned.length,
+      granted: wanted,
+      rev,
+    });
+  }
+
+  // nadanie kosmetykow wszystkim kontom naraz (okienko kosmetyku w panelu)
+  if (route === "grantall" && request.method === "POST") {
+    const body = await readJson(request);
+    const wanted = (Array.isArray(body.cosmetics) ? body.cosmetics : [])
+      .filter((id) => typeof id === "string" && COSMETIC_IDS.has(id));
+    if (!wanted.length) return json({ error: "nothing" }, 400);
+    const list = await env.DB.prepare("SELECT id, name FROM users").all();
+    const now = Math.floor(Date.now() / 1000);
+    let accounts = 0;
+    let added = 0;
+    for (const user of list.results || []) {
+      const row = await env.DB.prepare("SELECT data, rev FROM saves WHERE user_id = ?")
+        .bind(user.id)
+        .first();
+      let save = {};
+      if (row) {
+        try {
+          save = JSON.parse(row.data) || {};
+        } catch (error) {
+          save = {};
+        }
+      }
+      if (!save || typeof save !== "object" || Array.isArray(save)) save = {};
+      const owned = Array.isArray(save.owned_cosmetics)
+        ? save.owned_cosmetics.filter((id) => typeof id === "string")
+        : [];
+      const before = owned.length;
+      for (const id of wanted) if (!owned.includes(id)) owned.push(id);
+      save.owned_cosmetics = owned;
+      const data = JSON.stringify(save);
+      if (enc(data).length > SAVE_LIMIT) continue;
+      const rev = (Number(row && row.rev) || 0) + 1;
+      await env.DB.prepare(
+        "INSERT INTO saves (user_id, data, saved_at, rev, updated) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, " +
+          "saved_at = excluded.saved_at, rev = excluded.rev, updated = excluded.updated",
+      )
+        .bind(user.id, data, now, rev, now)
+        .run();
+      accounts += 1;
+      added += owned.length - before;
+    }
+    boardCache = { key: "", at: 0, payload: null };
+    return json({ ok: true, accounts, added, granted: wanted });
+  }
+
   if (route === "delete" && request.method === "POST") {
     const body = await readJson(request);
     const name = normalizeName(String(body.name || ""));
@@ -1579,6 +1786,35 @@ pre{background:#111a2b;border:1px solid #1d2a45;padding:12px;border-radius:8px;o
 .muted{color:#8b96bb}
 .badge{background:#16213a;border:1px solid #2a3b60;color:#8b96bb;padding:3px 8px;border-radius:20px;font-size:12px;margin:0 4px 4px 0;cursor:pointer}
 .badge.on{background:#3b2f12;border-color:#b08a2a;color:#ffe08a;font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.chips .badge{margin:0}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 0}
+.tab{background:#111a2b;border:1px solid #1d2a45;color:#8b96bb;padding:6px 11px;border-radius:6px;font-size:12px;margin:0;cursor:pointer}
+.tab:hover{background:#16213a}
+.tab.on{background:#3b2f12;border-color:#b08a2a;color:#ffe08a;font-weight:600}
+.tabs.sub{margin-top:8px}
+.tabs.sub .tab{font-size:11px;padding:4px 9px}
+.cards{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.cos{width:88px;margin:0;padding:6px;display:flex;flex-direction:column;align-items:center;gap:4px;
+  background:#111a2b;border:1px solid #1d2a45;border-radius:10px;color:#8b96bb;font-size:11px;font-weight:400}
+.cos:hover{background:#16213a;border-color:#2a3b60}
+.cos.on{background:#3b2f12;border-color:#b08a2a;color:#ffe08a;font-weight:600}
+.cos img{width:56px;height:56px;object-fit:contain;border-radius:8px;
+  background:radial-gradient(circle at 50% 40%,#1d2b49,#0d1424)}
+.cos span{line-height:1.2;text-align:center;word-break:break-word}
+.cosGroup{width:100%;margin-top:12px}
+.cosGroupLabel{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#c7d1ee;margin-bottom:6px}
+.cosGroup .cards{margin-top:0}
+.modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;
+  background:rgba(4,8,16,.72);padding:16px}
+.modal.hidden{display:none}
+.sheet{width:min(340px,94vw);background:#101a2c;border:1px solid #24345a;border-radius:14px;
+  padding:18px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.sheet img{display:block;width:96px;height:96px;object-fit:contain;margin:0 auto 10px;border-radius:10px;
+  background:radial-gradient(circle at 50% 40%,#1d2b49,#0d1424)}
+.sheet h3{margin:0;font-size:16px;text-align:center;color:#ffe08a}
+.sheet .kind{text-align:center;font-size:11px;color:#8b96bb;margin:2px 0 10px}
+.sheet .close{width:100%;margin:6px 0 0}
 .progress{font-size:12px;color:#c7d1ee;line-height:1.5}
 h2{font-size:16px;margin:24px 0 6px;color:#ffe08a}
 </style></head>
@@ -1598,6 +1834,44 @@ Konta założone przed tą zmianą pokażą hasło po pierwszym zalogowaniu.</p>
   <thead><tr><th>Konto</th><th>Hasło</th><th>Postęp</th><th>Odznaki</th><th>Utworzone</th><th>Ostatnio</th><th>Akcje</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
+<section id="grant">
+  <h2>Dodaj zasoby</h2>
+  <p class="hint">Dopisuje monety, gemy i kosmetyki do zapisu na koncie. Gracz zobaczy je
+  po wczytaniu zapisu z konta — gra robi to przy starcie, a przycisk «Dodaj» w wierszu
+  podpowiada nazwę konta.</p>
+  <div class="row">
+    <input id="grantName" placeholder="Konto (nazwa)" size="18" autocomplete="off">
+    <input id="grantCoins" type="number" min="0" step="1000" placeholder="Monety" style="width:140px">
+    <input id="grantGems" type="number" min="0" step="1" placeholder="Gemy" style="width:110px">
+    <button id="grantSend">Dodaj</button>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button id="cosAll">Dodaj wszystko</button>
+    <span id="cosCount" class="muted"></span>
+  </div>
+  <div class="tabs" id="cosTabs"></div>
+  <div class="tabs sub" id="cosEvents"></div>
+  <p class="hint" id="cosEmpty" hidden></p>
+  <div id="grantCosmetics" class="cards"></div>
+  <div class="modal hidden" id="cosModal">
+    <div class="sheet">
+      <img id="cosModalImg" alt="">
+      <h3 id="cosModalName"></h3>
+      <div class="kind" id="cosModalKind"></div>
+      <div id="cosModalInfo" class="muted" style="font-size:12px;margin-bottom:8px;text-align:center"></div>
+      <div class="row"><button id="cosModalPick">Zaznacz do dodania</button></div>
+      <div class="row">
+        <input id="cosModalAccount" placeholder="Nazwa konta" size="14" autocomplete="off">
+        <button id="cosModalOne">Daj temu kontu</button>
+      </div>
+      <div class="row">
+        <button id="cosModalAll">Daj każdemu kontu</button>
+        <button id="cosModalCopy">Kopiuj ID</button>
+      </div>
+      <button class="close danger" id="cosModalClose">Zamknij</button>
+    </div>
+  </div>
+</section>
 <section id="codes" hidden>
   <h2>Kody twórców</h2>
   <p class="hint">Każde użycie kodu w grze trafia na tę listę. Kod daje graczowi
@@ -1679,6 +1953,12 @@ async function load() {
       cell.appendChild(button);
     });
     var actions = document.createElement("td");
+    var give = document.createElement("button");
+    give.textContent = "Dodaj";
+    give.onclick = function () {
+      document.getElementById("grantName").value = user.name;
+      document.getElementById("grant").scrollIntoView({ behavior: "smooth", block: "start" });
+    };
     var show = document.createElement("button");
     show.textContent = "Zapis";
     show.onclick = function () { showSave(user.name); };
@@ -1686,6 +1966,7 @@ async function load() {
     del.textContent = "Usuń";
     del.className = "danger";
     del.onclick = function () { remove(user.name); };
+    actions.appendChild(give);
     actions.appendChild(show);
     actions.appendChild(del);
     tr.appendChild(actions);
@@ -1729,6 +2010,263 @@ async function remove(name) {
     body: JSON.stringify({ name: name }),
   });
   if (!res.ok) { msg.textContent = "Nie udało się usunąć konta."; return; }
+  load();
+}
+
+var cosmeticGroups = ${JSON.stringify(COSMETIC_GROUPS)};
+// kategoria kazdego id: po niej budujemy sciezke do obrazka
+var cosmeticKind = {};
+var cosmeticKindLabel = {
+  avatar: "Portret", overlay: "Nakładka", held: "Trzymane",
+  aura: "Aura", pet: "Maskotka", bg: "Tło awatara",
+};
+cosmeticGroups.forEach(function (group) {
+  if (group.kind === "limited") return;
+  group.items.forEach(function (id) {
+    if (!cosmeticKind[id]) cosmeticKind[id] = group.kind;
+  });
+});
+var cosmeticAll = Object.keys(cosmeticKind);
+// wybrane id trzymamy poza DOM, zeby przelaczanie zakladek ich nie gubilo
+var cosmeticPick = {};
+var cosmeticTab = cosmeticGroups[0].kind;
+var cosmeticEvent = "";
+var cosmeticFocus = "";
+
+function cosmeticImage(id) {
+  var kind = cosmeticKind[id];
+  if (kind === "avatar") return "/cosmetics/avatar_" + id + ".png";
+  if (kind === "overlay") return "/cosmetics/overlay_" + id + ".png";
+  if (kind === "held") return "/cosmetics/held_" + id + ".png";
+  if (kind === "aura") return "/cosmetics/aura_" + id + ".png";
+  if (kind === "pet") return "/cosmetics/pet_" + id + ".png";
+  if (kind === "bg") return "/cosmetics/avatar_bg_" + id + "_0.png";
+  return "";
+}
+
+function paintCosmeticCount() {
+  var count = cosmeticAll.filter(function (id) { return !!cosmeticPick[id]; }).length;
+  document.getElementById("cosCount").textContent =
+    count ? count + " z " + cosmeticAll.length + " wybranych" : "";
+  document.getElementById("cosAll").textContent =
+    count === cosmeticAll.length ? "Odznacz wszystko" : "Dodaj wszystko";
+}
+
+function cosmeticCard(id) {
+  var card = document.createElement("button");
+  card.className = "cos" + (cosmeticPick[id] ? " on" : "");
+  var img = document.createElement("img");
+  img.src = cosmeticImage(id);
+  img.alt = "";
+  var name = document.createElement("span");
+  name.textContent = id;
+  card.appendChild(img);
+  card.appendChild(name);
+  card.onclick = function () { openCosmetic(id); };
+  return card;
+}
+
+function paintCosmeticTabs() {
+  var tabs = document.getElementById("cosTabs");
+  var eventsRow = document.getElementById("cosEvents");
+  var holder = document.getElementById("grantCosmetics");
+  var empty = document.getElementById("cosEmpty");
+  tabs.innerHTML = "";
+  eventsRow.innerHTML = "";
+  holder.innerHTML = "";
+  empty.hidden = true;
+  cosmeticGroups.forEach(function (group) {
+    var tab = document.createElement("button");
+    tab.className = "tab" + (group.kind === cosmeticTab ? " on" : "");
+    tab.textContent = group.label;
+    tab.onclick = function () {
+      cosmeticTab = group.kind;
+      cosmeticEvent = "";
+      paintCosmeticTabs();
+    };
+    tabs.appendChild(tab);
+  });
+  var current = cosmeticGroups.filter(function (group) {
+    return group.kind === cosmeticTab;
+  })[0];
+  var items = current.items;
+  if (current.kind === "limited") {
+    var events = current.events || [];
+    if (!events.length) {
+      empty.hidden = false;
+      empty.textContent = "Brak eventów - lista jest pusta. Eventy dodajesz w LIMITED_EVENTS w sync_server/index.js.";
+    } else {
+      var chosen = events.filter(function (event) { return event.id === cosmeticEvent; })[0];
+      if (!chosen) chosen = events[0];
+      cosmeticEvent = chosen.id;
+      events.forEach(function (event) {
+        var chip = document.createElement("button");
+        chip.className = "tab" + (event.id === cosmeticEvent ? " on" : "");
+        chip.textContent = event.label;
+        chip.onclick = function () {
+          cosmeticEvent = event.id;
+          paintCosmeticTabs();
+        };
+        eventsRow.appendChild(chip);
+      });
+      items = chosen.items || [];
+      if (!items.length) {
+        empty.hidden = false;
+        empty.textContent = "Ten event nie ma jeszcze przedmiotów.";
+      }
+    }
+  }
+  if (current.kind === "limited" && items.length) {
+    // w zakladce Limitowane kazdy rodzaj kosmetyku ma wlasna sekcje
+    cosmeticGroups.forEach(function (group) {
+      if (group.kind === "limited") return;
+      var part = items.filter(function (id) { return cosmeticKind[id] === group.kind; });
+      if (!part.length) return;
+      var block = document.createElement("div");
+      block.className = "cosGroup";
+      var label = document.createElement("div");
+      label.className = "cosGroupLabel";
+      label.textContent = group.label;
+      var row = document.createElement("div");
+      row.className = "cards";
+      part.forEach(function (id) { row.appendChild(cosmeticCard(id)); });
+      block.appendChild(label);
+      block.appendChild(row);
+      holder.appendChild(block);
+    });
+  } else {
+    items.forEach(function (id) { holder.appendChild(cosmeticCard(id)); });
+  }
+  paintCosmeticCount();
+}
+
+function cosmeticStatus(text) {
+  msg.textContent = text || "";
+  document.getElementById("cosModalInfo").textContent = text || "";
+}
+
+function openCosmetic(id) {
+  cosmeticFocus = id;
+  document.getElementById("cosModalImg").src = cosmeticImage(id);
+  document.getElementById("cosModalImg").alt = id;
+  document.getElementById("cosModalName").textContent = id;
+  document.getElementById("cosModalKind").textContent =
+    cosmeticKindLabel[cosmeticKind[id]] || "Kosmetyk";
+  cosmeticStatus("");
+  document.getElementById("cosModalPick").textContent =
+    cosmeticPick[id] ? "Usuń z zaznaczonych" : "Zaznacz do dodania";
+  var account = document.getElementById("cosModalAccount");
+  if (!account.value) account.value = document.getElementById("grantName").value.trim();
+  document.getElementById("cosModal").classList.remove("hidden");
+}
+
+function closeCosmetic() {
+  document.getElementById("cosModal").classList.add("hidden");
+  cosmeticFocus = "";
+}
+
+document.getElementById("cosModalPick").onclick = function () {
+  if (!cosmeticFocus) return;
+  if (cosmeticPick[cosmeticFocus]) delete cosmeticPick[cosmeticFocus];
+  else cosmeticPick[cosmeticFocus] = true;
+  paintCosmeticTabs();
+  document.getElementById("cosModalPick").textContent =
+    cosmeticPick[cosmeticFocus] ? "Usuń z zaznaczonych" : "Zaznacz do dodania";
+};
+
+document.getElementById("cosModalOne").onclick = async function () {
+  if (!cosmeticFocus) return;
+  var name = document.getElementById("cosModalAccount").value.trim();
+  if (!name) { cosmeticStatus("Wpisz nazwę konta."); return; }
+  cosmeticStatus("Dodaję...");
+  var res = await fetch("/admin/api/grant", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({ name: name, cosmetics: [cosmeticFocus] }),
+  });
+  var data = await res.json();
+  if (!res.ok) {
+    cosmeticStatus(data.error === "no_user"
+      ? "Nie ma takiego konta."
+      : "Nie udało się dodać (" + (data.error || res.status) + ").");
+    return;
+  }
+  cosmeticStatus("Dodano " + cosmeticFocus + " do konta " + name + ".");
+  load();
+};
+
+document.getElementById("cosModalAll").onclick = async function () {
+  if (!cosmeticFocus) return;
+  if (!confirm("Dodać " + cosmeticFocus + " do wszystkich kont?")) return;
+  cosmeticStatus("Dodaję do wszystkich kont...");
+  var res = await fetch("/admin/api/grantall", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({ cosmetics: [cosmeticFocus] }),
+  });
+  var data = await res.json();
+  if (!res.ok) {
+    cosmeticStatus("Nie udało się dodać (" + (data.error || res.status) + ").");
+    return;
+  }
+  cosmeticStatus("Dodano " + cosmeticFocus + " do " + data.accounts + " kont.");
+  load();
+};
+
+document.getElementById("cosModalCopy").onclick = function () {
+  if (!cosmeticFocus) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(cosmeticFocus);
+  cosmeticStatus("Skopiowano id: " + cosmeticFocus);
+};
+
+document.getElementById("cosModalClose").onclick = closeCosmetic;
+document.getElementById("cosModal").onclick = function (event) {
+  if (event.target === this) closeCosmetic();
+};
+document.addEventListener("keydown", function (event) {
+  if (event.key === "Escape") closeCosmetic();
+});
+
+paintCosmeticTabs();
+
+document.getElementById("cosAll").onclick = function () {
+  var everything = cosmeticAll.every(function (id) { return !!cosmeticPick[id]; });
+  cosmeticPick = {};
+  if (!everything) cosmeticAll.forEach(function (id) { cosmeticPick[id] = true; });
+  paintCosmeticTabs();
+};
+
+async function grant() {
+  var name = document.getElementById("grantName").value.trim();
+  var coins = Number(document.getElementById("grantCoins").value) || 0;
+  var gems = Number(document.getElementById("grantGems").value) || 0;
+  var picked = cosmeticAll.filter(function (id) { return !!cosmeticPick[id]; });
+  if (!name) { msg.textContent = "Wpisz nazwę konta."; return; }
+  if (coins <= 0 && gems <= 0 && !picked.length) {
+    msg.textContent = "Nic nie wybrano — podaj monety, gemy albo kosmetyk.";
+    return;
+  }
+  msg.textContent = "";
+  var res = await fetch("/admin/api/grant", {
+    method: "POST",
+    headers: Object.assign({ "content-type": "application/json" }, headers()),
+    body: JSON.stringify({ name: name, coins: coins, gems: gems, cosmetics: picked }),
+  });
+  var data = await res.json();
+  if (!res.ok) {
+    msg.textContent = data.error === "no_user"
+      ? "Nie ma takiego konta."
+      : "Nie udało się dodać (" + (data.error || res.status) + ").";
+    return;
+  }
+  document.getElementById("grantCoins").value = "";
+  document.getElementById("grantGems").value = "";
+  cosmeticPick = {};
+  paintCosmeticTabs();
+  alert(
+    "Dodano do " + name + ": " + formatCoins(data.coins) +
+    " monet, " + data.gems + " gemów, " + data.owned + " kosmetyków.",
+  );
   load();
 }
 
@@ -1850,6 +2388,7 @@ async function showReports() {
 document.getElementById("reports").onclick = showReports;
 document.getElementById("codesButton").onclick = showCodes;
 document.getElementById("codeCreate").onclick = createCode;
+document.getElementById("grantSend").onclick = grant;
 document.getElementById("load").onclick = load;
 document.getElementById("export").onclick = exportAll;
 keyInput.addEventListener("keydown", function (event) { if (event.key === "Enter") load(); });
@@ -1884,6 +2423,7 @@ export default {
       if (path === "/api/snapshots" && request.method === "POST") return await handleSnapshots(request, env);
       if (path === "/api/code" && request.method === "POST") return await handleRedeemCode(request, env);
       if (path.startsWith("/admin/api/")) return await handleAdmin(request, env, path.slice("/admin/api/".length));
+      if (env.ASSETS) return await env.ASSETS.fetch(request);
       return json({ error: "not_found" }, 404);
     } catch (error) {
       const reason = String((error && error.message) || "");
