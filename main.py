@@ -46,6 +46,7 @@ import random
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -68,25 +69,25 @@ except Exception:  # pragma: no cover - bez lameenc gra działa jak dawniej
 
 # ---------------------------------------------------------------- wyglad ---
 
-BG = "#080c18"
-PANEL = "#0d1526"
-CARD = "#0b1425"
-CARD_HOVER = "#13213a"
-PANEL_HOVER = "#152238"
-PANEL_READY = "#111d31"
-LINE = "#1d2a45"
-TEXT = "#e9edff"
-TEXT_DIM = "#a7b1cf"
-MUTED = "#8b96bb"
-GOLD = "#f5c542"
-GOLD_SOFT = "#ffe08a"
+BG = "#05070f"
+PANEL = "#0a1220"
+CARD = "#0c1526"
+CARD_HOVER = "#14213a"
+PANEL_HOVER = "#16243c"
+PANEL_READY = "#101c30"
+LINE = "#1f2f4e"
+TEXT = "#eef2ff"
+TEXT_DIM = "#aab6d6"
+MUTED = "#8b9ac1"
+GOLD = "#f4c95d"
+GOLD_SOFT = "#ffe6a6"
 DANGER = "#ff9a9a"
-CHIP_BG = "#1b2942"
-BUTTON_BG = "#16213a"
-BUTTON_BG_ACTIVE = "#1d2b49"
-ROW_BG = "#0f1a2e"
-ROW_READY = "#132340"
-ROW_HOVER = "#182b4d"
+CHIP_BG = "#17263f"
+BUTTON_BG = "#152238"
+BUTTON_BG_ACTIVE = "#1e3050"
+ROW_BG = "#0e1a2e"
+ROW_READY = "#122340"
+ROW_HOVER = "#172b4d"
 INFO = "#9fd0ff"
 
 FONT = "Segoe UI"
@@ -202,8 +203,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.7.0"
-BUILD_DATE = "2026-12-04"
+GAME_VERSION = "2.7.1"
+BUILD_DATE = "2026-12-05"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -290,7 +291,7 @@ MUSIC_PROFILES: dict[str, tuple[float, float, str, float]] = {
     "dream": (80.0, 51.91, "sine", 0.45),
     "aurum": (126.0, 69.3, "tri", 1.1),
 }
-SFX_VERSION = 5
+SFX_VERSION = 6
 _WINMM = None
 if sys.platform == "win32":
     try:
@@ -414,11 +415,13 @@ def _build_sfx() -> dict[str, list[float]]:
     sounds: dict[str, list[float]] = {}
 
     # jasne, wznoszace sie "dzyn" monety - wyraznie wyzsze i dluzsze niz stary klik
+    # krótszy klik: przy szybkim klikaniu dłuższy dźwięk był ucinany w połowie
+    # i zlewał się w trzask
     sounds["click"] = _mix_tracks(
-        _tone(1500, 0.17, 0.34, "sine", sweep=1680, decay=6.0),
-        _tone(3000, 0.11, 0.13, "sine", decay=8.5),
-        _tone(4500, 0.06, 0.05, "sine", decay=11.0),
-        _tone(0, 0.025, 0.12, "sine", noise=1.0, decay=16.0),
+        _tone(1500, 0.11, 0.34, "sine", sweep=1680, decay=7.5),
+        _tone(3000, 0.07, 0.13, "sine", decay=10.0),
+        _tone(4500, 0.04, 0.05, "sine", decay=13.0),
+        _tone(0, 0.015, 0.12, "sine", noise=1.0, decay=20.0),
     )
 
     buy: list[float] = []
@@ -562,6 +565,10 @@ class Audio:
         self._track_frames = None
         self._track_params = None
         self._rendered_level = 100
+        self._last_play: dict[str, float] = {}
+        self._preview_files: list[Path] = []
+        self._preview_threads: set[threading.Thread] = set()
+        self._preview_lock = threading.Lock()
         self._lock = threading.Lock()
         self._prepare_files()
         self.sync()
@@ -949,25 +956,91 @@ class Audio:
         return self._mci_ok
 
     def preview_sfx(self, level: int) -> None:
-        """Próbka w nowej głośności od razu, z pamięci — bez czekania na pliki."""
-        if not self.settings.get("sound") or winsound is None or level <= 0:
+        """Próbka głośności w tle — suwak nie czeka na zapis ani odtwarzanie."""
+        if self._closed or not self.settings.get("sound") or winsound is None or level <= 0:
             return
         samples = self._raw_sfx.get("buy")
         if not samples:
             self.play("buy")
             return
-        peak = max(0.0001, 0.85 * max(0, min(100, int(level))) / 100.0)
-        try:
-            winsound.PlaySound(
-                _wav_bytes(_normalize(samples, peak)),
-                winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+        # PlaySound nie gra asynchronicznie z pamięci, więc pisze tymczasowy
+        # WAV i gra z pliku. Robi to wątek, żeby puszczenie suwaka było natychmiastowe.
+        with self._preview_lock:
+            if self._closed:
+                return
+            thread = threading.Thread(
+                target=self._preview_worker, args=(samples, int(level)), daemon=True
             )
-        except (RuntimeError, OSError, ValueError):
-            self.play("buy")
+            # rejestracja przed startem: close() zdąży poczekać na ten wątek
+            self._preview_threads.add(thread)
+            thread.start()
+
+    @staticmethod
+    def _remove_preview(path: Path) -> None:
+        """Plik może być jeszcze trzymany przez odtwarzacz — próbujemy chwilę."""
+        for _ in range(6):
+            try:
+                path.unlink()
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                time.sleep(0.05)
+
+    def _preview_worker(self, samples: list[float], level: int) -> None:
+        current = threading.current_thread()
+        path: Path | None = None
+        try:
+            with self._preview_lock:
+                if self._closed:
+                    return
+            peak = max(0.0001, 0.85 * max(0, min(100, level)) / 100.0)
+            with tempfile.NamedTemporaryFile(
+                prefix="aurumfall_preview_", suffix=".wav", delete=False
+            ) as handle:
+                # ścieżka przed zapisem: błąd zapisu też ma co sprzątnąć
+                path = Path(handle.name)
+                handle.write(_wav_bytes(_normalize(samples, peak)))
+            # zapis i start odtwarzania pod zamkiem: close() nie może
+            # zamknąć listy między dopisaniem pliku a zagraniem próbki
+            closed_after_write = False
+            old_files: list[Path] = []
+            with self._preview_lock:
+                if self._closed:
+                    closed_after_write = True
+                else:
+                    winsound.PlaySound(
+                        str(path),
+                        winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+                    )
+                    self._preview_files.append(path)
+                    # poprzednia próbka mogła jeszcze grać — zostawiamy jedną
+                    while len(self._preview_files) > 2:
+                        old_files.append(self._preview_files.pop(0))
+            if closed_after_write:
+                self._remove_preview(path)
+                return
+            for old in old_files:
+                self._remove_preview(old)
+        except (OSError, RuntimeError, ValueError):
+            if path is not None:
+                self._remove_preview(path)
+        finally:
+            with self._preview_lock:
+                self._preview_threads.discard(current)
 
     def play(self, name: str) -> None:
         if not self.settings.get("sound") or self._sfx_level <= 0 or winsound is None:
             return
+        # Szybkie klikanie restartowało ten sam dźwięk w połowie i trzeszczało.
+        # Minimalny odstęp zostawia krótką przerwę między klikami.
+        interval = 0.065 if name == "click" else 0.035
+        now = time.perf_counter()
+        if now - self._last_play.get(name, 0.0) < interval:
+            return
+        self._last_play[name] = now
+        # PlaySound nie umie odtwarzać asynchronicznie z pamięci (RuntimeError),
+        # więc efekty idą z plików — pliki są już w bieżącej głośności.
         path = self.sfx.get(name)
         if path is None or not path.is_file():
             return
@@ -990,7 +1063,11 @@ class Audio:
         self._start_music()
 
     def close(self) -> None:
-        self._closed = True
+        with self._preview_lock:
+            self._closed = True
+            files = list(self._preview_files)
+            self._preview_files.clear()
+            threads = list(self._preview_threads)
         with self._lock:
             self._ready_world = None
             self._pending_world = ""
@@ -1001,9 +1078,26 @@ class Audio:
             self._mci(f"close {self._alias}")
             self._mci_ok = False
             self._music_open = False
-        elif winsound is not None:
-            winsound.PlaySound(None, 0)
+        # zatrzymaj też efekty winsound: puszczony plik podglądu musi być wolny,
+        # zanim spróbujemy go usunąć
+        if winsound is not None:
+            try:
+                winsound.PlaySound(None, 0)
+            except RuntimeError:
+                pass
             self._music_open = False
+        # wątki podglądu same usuną swoje pliki, gdy zobaczą _closed
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(timeout=1.0)
+        for path in files:
+            self._remove_preview(path)
+        # na wszelki wypadek: pliki dopisane tuż przed zamkiem
+        with self._preview_lock:
+            leftovers = list(self._preview_files)
+            self._preview_files.clear()
+        for path in leftovers:
+            self._remove_preview(path)
 
 
 # --------------------------------------------------------------- model ---
@@ -2002,6 +2096,9 @@ def ui_scale(settings: dict) -> float:
     except (TypeError, ValueError):
         value = 100
     return max(UI_SCALES[0], min(UI_SCALES[-1], value)) / 100.0
+
+
+
 
 
 def mix(color_a: str, color_b: str, ratio: float) -> str:
@@ -3295,7 +3392,7 @@ class CoinButton(tk.Canvas):
         self._ensure_running()
 
     def ripple(self) -> None:
-        if not self._animations:
+        if not self._animations or len(self._ripples) >= 4:
             return
         cx, cy = self.center()
         start = self._size * 0.39
@@ -3320,6 +3417,10 @@ class CoinButton(tk.Canvas):
 
     def burst(self, x: float, y: float, color: str, count: int = 9) -> None:
         if not self._animations:
+            return
+        # przy spamie kliknięć nie zasypujemy canvasa setkami cząsteczek
+        count = min(count, max(0, 90 - len(self._particles)))
+        if count <= 0:
             return
         for _ in range(count):
             angle = random.uniform(0.0, math.tau)
@@ -3485,6 +3586,9 @@ class CoinButton(tk.Canvas):
 
     def float_text(self, text: str, x: float, y: float, color: str = GOLD_SOFT) -> None:
         """Unosząca się liczba z cieniem - cień i lico ruszają się razem."""
+        # limitek unoszących się liczb: każda to 10 zaplanowanych ruchów
+        if len(self.find_withtag("float")) >= 24:
+            return
         x += random.randint(-16, 16)
         y = min(max(y, 40), self._size - 40)
         self._float_seq += 1
@@ -4227,6 +4331,17 @@ class WorldRow(tk.Frame):
         self._active = False
         self._locked = True
         self._pulse_job: str | None = None
+        self._hover_job: str | None = None
+        self._leave_job: str | None = None
+        self._hover_t = 0.0
+        self._hover_target = 0.0
+        # chłodny granat + złoto: kolor planety w tle dawał oliwkowy brud
+        self._hover_border = mix(LINE, GOLD, 0.85)
+        self._hover_bg = "#1b2a45"
+        # tło miniatury takie samo jak karty — inaczej widać jasny kwadrat
+        self._hover_thumb = "#1b2a45"
+        self._hover_chip = mix(CHIP_BG, GOLD, 0.28)
+        self._desc_base = MUTED
 
         self.grid_columnconfigure(2, weight=1)
 
@@ -4234,12 +4349,11 @@ class WorldRow(tk.Frame):
         self.stripe.grid(row=0, column=0, rowspan=3, sticky="ns")
 
         art = load_image(f"planet_{world.id}.png", cache=False)
-        self._art_full = art.subsample(2) if art is not None else None
-        self._art_small = art.subsample(3) if art is not None else None
+        self._art = art.subsample(4) if art is not None else None
         self.thumb = tk.Label(self, bg=CARD, bd=0, highlightthickness=0)
-        if self._art_small is not None:
-            self.thumb.configure(image=self._art_small)
-        self.thumb.grid(row=0, column=1, rowspan=3, padx=(10, 14), pady=10)
+        if self._art is not None:
+            self.thumb.configure(image=self._art)
+        self.thumb.grid(row=0, column=1, rowspan=3, padx=(12, 16), pady=12)
 
         self._top = tk.Frame(self, bg=CARD)
         self._top.grid(row=0, column=2, sticky="w", pady=(12, 0))
@@ -4261,9 +4375,10 @@ class WorldRow(tk.Frame):
         self.desc.grid(row=1, column=2, sticky="w", pady=(1, 0))
 
         self.state = tk.Label(
-            self, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD, anchor="w"
+            self, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CHIP_BG,
+            anchor="w", padx=7, pady=1,
         )
-        self.state.grid(row=2, column=2, sticky="w", pady=(2, 12))
+        self.state.grid(row=2, column=2, sticky="w", pady=(3, 12))
 
         self.buy = BuyButton(self, "0", self._on_click, bg=CARD)
         self.buy.grid(row=0, column=3, rowspan=3, padx=(10, 12), pady=10)
@@ -4275,35 +4390,107 @@ class WorldRow(tk.Frame):
 
     # --- wygląd karty ---
 
-    def _paint(self, bg: str) -> None:
+    def _paint(
+        self, bg: str, thumb_bg: str | None = None, chip_bg: str | None = None,
+        update_buy: bool = True,
+    ) -> None:
         self.configure(bg=bg)
         self._top.configure(bg=bg)
-        for widget in (self.name, self.desc, self.state, self.thumb):
+        for widget in (self.name, self.desc):
             widget.configure(bg=bg)
-        self.buy.set_background(bg)
+        self.thumb.configure(bg=thumb_bg or bg)
+        self.mult.configure(bg=chip_bg or CHIP_BG)
+        if update_buy:
+            self.buy.set_background(bg)
+
+    def _apply_hover(self, final: bool = False) -> None:
+        """Miękkie przejście: tło karty, poświata planety, chip, ramka i pasek."""
+        t = max(0.0, min(1.0, self._hover_t))
+        self._paint(
+            mix(CARD, self._hover_bg, t),
+            mix(CARD, self._hover_thumb, t),
+            mix(CHIP_BG, self._hover_chip, t),
+            update_buy=final or t <= 0.0,
+        )
+        if self._active:
+            self.configure(highlightbackground=GOLD)
+        else:
+            self.configure(highlightbackground=mix(LINE, self._hover_border, t))
+        if not self._owned:
+            self.name.configure(fg=mix(TEXT_DIM, TEXT, t))
+        desc_lit = mix(self._desc_base, TEXT, 0.55)
+        self.desc.configure(fg=mix(self._desc_base, desc_lit, t))
+        self.stripe.configure(bg=mix(self.world.shine, "#ffffff", 0.45 * t))
+
+    def _hover_step(self) -> None:
+        self._hover_job = None
+        if not self.winfo_exists():
+            return
+        delta = self._hover_target - self._hover_t
+        if abs(delta) <= 0.02:
+            self._hover_t = self._hover_target
+            self._apply_hover(final=True)
+            return
+        self._hover_t += delta * 0.30
+        self._apply_hover()
+        self._hover_job = self.after(20, self._hover_step)
+
+    def _start_hover(self, target: float) -> None:
+        if (
+            abs(self._hover_target - target) < 0.01
+            and self._hover_job is None
+            and abs(self._hover_t - target) < 0.01
+        ):
+            return
+        self._hover_target = target
+        if not self.app.state.settings.get("animations", True):
+            self._hover_t = target
+            self._apply_hover(final=True)
+            return
+        if self._hover_job is None:
+            self._hover_job = self.after(16, self._hover_step)
+
+    def _pointer_inside(self) -> bool:
+        """Czy kursor jest jeszcze na karcie albo jej dzieciach."""
+        try:
+            widget = self.winfo_containing(
+                self.winfo_pointerx(), self.winfo_pointery()
+            )
+        except (tk.TclError, KeyError):
+            return False
+        while widget is not None:
+            if widget is self:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
 
     def _hover_on(self, _event: tk.Event | None = None) -> None:
-        """Najechanie: karta jaśniejsza, ramka złota, planeta większa."""
+        """Najechanie: karta rozświetla się na kolor planety."""
         if self._active:
             return
-        self._paint(CARD_HOVER)
-        self.configure(highlightbackground="#7f6a2a")
-        self.name.configure(fg=TEXT)
-        if self._art_full is not None:
-            self.thumb.configure(image=self._art_full)
+        if self._leave_job is not None:
+            self.after_cancel(self._leave_job)
+            self._leave_job = None
+        self._start_hover(1.0)
 
     def _hover_off(self, _event: tk.Event | None = None) -> None:
-        if self._active or self._pulse_job is not None:
+        if self._active or self._leave_job is not None:
             return
-        self._paint(CARD)
-        self._restore_border()
-        self.name.configure(fg=TEXT_DIM if not self._owned else TEXT)
-        if self._art_small is not None:
-            self.thumb.configure(image=self._art_small)
+        # krótka zwłoka: przejście label -> przycisk nie może migać
+        self._leave_job = self.after(35, self._check_leave)
+
+    def _check_leave(self) -> None:
+        self._leave_job = None
+        if not self.winfo_exists() or self._pointer_inside():
+            return
+        self._start_hover(0.0)
 
     def pulse(self, step: int = 0) -> None:
         """Poświata karty po kupnie planety."""
         self._pulse_job = None
+        if step == 0 and self._hover_job is not None:
+            self.after_cancel(self._hover_job)
+            self._hover_job = None
         if not self.winfo_exists():
             return
         if step == 0:
@@ -4313,8 +4500,7 @@ class WorldRow(tk.Frame):
             self._pulse_job = self.after(70, lambda: self.pulse(step + 1))
             return
         self.configure(highlightthickness=1)
-        self._paint(CARD_HOVER if self._active else CARD)
-        self._restore_border()
+        self._apply_hover(final=True)
 
     def _restore_border(self) -> None:
         self.configure(highlightbackground=GOLD if self._active else LINE)
@@ -4354,6 +4540,7 @@ class WorldRow(tk.Frame):
 
         if locked:
             # świat zamknięty na punkty prestiżu - cena schowana, widać próg
+            self._desc_base = GOLD_SOFT
             self.desc.configure(
                 text=tr(
                     f"Wymaga {self.world.rebirths} pkt prestiżu (masz {prestige})",
@@ -4362,7 +4549,11 @@ class WorldRow(tk.Frame):
                 fg=GOLD_SOFT,
             )
         else:
+            self._desc_base = MUTED
             self.desc.configure(text=loc(self.world.desc, self.world.en_desc), fg=MUTED)
+
+        if self._hover_t > 0.001:
+            self._apply_hover()
 
         if owned and not was_owned and self.app.state.settings.get("animations", True):
             self.pulse()
@@ -4914,6 +5105,7 @@ class ClickerApp:
         self._star_phase = 0.0
         self._stars: list[tuple[int, float, float]] = []
         self._star_job: str | None = None
+        self._refresh_job: str | None = None
         self._underline_target: tuple[float, float] = (0.0, 0.0)
         self.update_status: tk.Label | None = None
         self.update_entry: tk.Entry | None = None
@@ -5886,7 +6078,9 @@ class ClickerApp:
         self.root.configure(bg=BG)
         self._size = (0, 0)
         try:
-            self.root.attributes("-fullscreen", True)
+            # przy skali 80/90% start w oknie, żeby ustawienie było widoczne
+            if ui_scale(self.state.settings) >= 1.0:
+                self.root.attributes("-fullscreen", True)
         except tk.TclError:
             pass
 
@@ -5913,7 +6107,10 @@ class ClickerApp:
 
         self.backdrop = tk.Canvas(self.root, bg="#04060b", highlightthickness=0, bd=0)
         self.backdrop.place(x=0, y=0)
-        self._background_art = load_image("bg.png")
+        # pierwsza klatka: lżejsza wersja gry, żeby start nie dekodował 2880 px
+        self._background_art = load_image("bg_earth_game.png", cache=False)
+        if self._background_art is None:
+            self._background_art = load_image("bg.png")
         self._bg_item = None
         if self._background_art is not None:
             self._bg_item = self.backdrop.create_image(
@@ -5955,7 +6152,8 @@ class ClickerApp:
 
         self.backdrop.place(x=0, y=0, width=width, height=height)
         if self._bg_item is not None:
-            self.backdrop.coords(self._bg_item, width / 2, height / 2)
+            origin_x, origin_y = self._bg_origin()
+            self.backdrop.coords(self._bg_item, origin_x, origin_y)
 
         # Panel nie może wyjść za okno: przy wąskim oknie (albo po powrocie z F11)
         # stare minimalne szerokości wypychały arenę poza lewą krawędź i ucinały
@@ -5967,6 +6165,18 @@ class ClickerApp:
         panel_top = 120 + max(0, (free - panel_h) // 2)
         arena_w = max(280, min(450, int(content_w * 0.40)))
         shop_w = max(340, content_w - arena_w - 26)
+        # w wąskim oknie zakładki muszą się zmieścić: mniejszy font i padding
+        compact_tabs = shop_w < 620
+        if getattr(self, "_compact_tabs", None) != compact_tabs:
+            self._compact_tabs = compact_tabs
+            tab_size = 8 if compact_tabs else 10
+            for name, button in self.tab_buttons.items():
+                active = name == getattr(self, "_current_tab", None)
+                button.configure(
+                    font=(FONT, tab_size, "bold") if active else (FONT, tab_size),
+                    padx=4 if compact_tabs else 9,
+                )
+                button.pack_configure(padx=(0, 2 if compact_tabs else 4))
         # Arena ma stałą górę (baner, nazwa świata, licznik, tempo) i stały dół
         # (przyciski, pasek rebirthu, podpowiedzi) — razem ~556 px. Moneta dostaje
         # tylko resztę, inaczej przy niższym oknie siatka obcina jej dół.
@@ -5975,6 +6185,11 @@ class ClickerApp:
         banner = getattr(self, "world_banner", None)
         if banner is not None and banner.winfo_height() != banner_h:
             banner.configure(height=banner_h)
+        self._paint_banner()
+        if getattr(self, "_banner_planet_item", None) is not None:
+            banner_w = max(240, self.world_banner.winfo_width() or 430)
+            self.world_banner.coords(self._banner_planet_item, banner_w - 74, banner_h / 2)
+            self.world_banner.tag_raise(self._banner_planet_item)
         overhead = 556 - (120 - banner_h)
         coin_side = max(88, min(264, arena_w - 34, panel_h - overhead))
         self.coin.resize(coin_side)
@@ -5989,8 +6204,8 @@ class ClickerApp:
 
         if self._logo_item is not None:
             self.backdrop.coords(self._logo_item, content_x + 18, 6)
-        self.backdrop.coords(self._title_item, content_x + 136, 10)
-        self.backdrop.coords(self._subtitle_item, content_x + 138, 66)
+        self.backdrop.coords(self._title_item, content_x + 96, 6)
+        self.backdrop.coords(self._subtitle_item, content_x + 138, 76)
         self.backdrop.coords(self._chip_text, content_x + content_w - 24, 48)
         self.backdrop.coords(self._header_line, content_x, 112, content_x + content_w, 112)
         self.backdrop.coords(self._footer_left, content_x + 24, height - 16)
@@ -6004,35 +6219,103 @@ class ClickerApp:
         if current is not None:
             self._move_underline(current)
 
+    def _paint_banner(self) -> None:
+        """Ciemne, gwiezdne tło baneru — bez losowych planet z kadru tapety."""
+        canvas = self.world_banner
+        canvas.delete("banner_bg")
+        width = max(240, canvas.winfo_width() or 430)
+        height = max(60, canvas.winfo_height() or 120)
+        top = mix(BG, "#0d1930", 0.55)
+        for row in range(height):
+            ratio = row / max(1, height - 1)
+            canvas.create_line(
+                0, row, width, row,
+                fill=mix(top, BG, 0.15 + 0.85 * ratio), tags="banner_bg",
+            )
+        rng = random.Random(7)
+        for _ in range(30):
+            x = rng.uniform(4, width - 4)
+            y = rng.uniform(4, height - 4)
+            radius = rng.choice((1, 1, 1, 2))
+            canvas.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                fill=mix("#1a2a46", "#dfe8ff", rng.uniform(0.25, 0.85)),
+                outline="", tags="banner_bg",
+            )
+        canvas.create_line(
+            0, height - 1, width, height - 1,
+            fill=mix(LINE, GOLD, 0.35), tags="banner_bg",
+        )
+        canvas.tag_lower("banner_bg")
+
     def _draw_panel_frame(self, slot: int, x: int, y: int, width: int, height: int) -> None:
         """Miękki cień pod panelem i cienka złota krawędź wokół niego."""
-        while len(self._panel_frames) < (slot + 1) * 2:
+        while len(self._panel_frames) < (slot + 1) * 3:
             self._panel_frames.append(
                 self.backdrop.create_rectangle(0, 0, 0, 0, fill="#05080f", outline="")
             )
-        shadow = self._panel_frames[slot * 2]
-        edge = self._panel_frames[slot * 2 + 1]
+        shadow = self._panel_frames[slot * 3]
+        edge = self._panel_frames[slot * 3 + 1]
+        shine = self._panel_frames[slot * 3 + 2]
         self.backdrop.coords(shadow, x + 6, y + 8, x + width + 8, y + height + 10)
         self.backdrop.coords(edge, x - 1, y - 1, x + width + 1, y + height + 1)
         self.backdrop.itemconfigure(
             edge, fill="", outline=mix(LINE, GOLD, 0.30), width=1
         )
+        # cienki refleks na górnej krawędzi — panel wygląda jak szkło
+        self.backdrop.coords(shine, x + 12, y + 2, x + width - 12, y + 3)
+        self.backdrop.itemconfigure(
+            shine, fill=mix(LINE, GOLD, 0.22), outline=""
+        )
+
+    def _bg_origin(self) -> tuple[float, float]:
+        """Tapeta wyrównana do lewego-dolnego rogu: przy węższym oknie ucinamy
+        prawy margines, a nie planetę i horyzont po lewej."""
+        width = self.root.winfo_width() or WINDOW_W
+        height = self.root.winfo_height() or WINDOW_H
+        if width < 200:
+            width = WINDOW_W
+        if height < 200:
+            height = WINDOW_H
+        art = getattr(self, "_background_art", None)
+        if art is None:
+            return width / 2, height / 2
+        return art.width() / 2, height - art.height() / 2
 
     def _apply_world_background(self, world_id: str) -> None:
         """Tapeta w tle zależy od świata; nowa planeta wsuwa się płynnie z boku."""
         if world_id == self._bg_world:
             return
-        art = load_image(f"bg_{world_id}.png", cache=False)
+        key = f"bg_{world_id}_game.png"
+        bg_cache = getattr(self, "_bg_cache", None)
+        if bg_cache is None:
+            bg_cache = self._bg_cache = {}
+        art = bg_cache.get(key)
         if art is None:
-            art = load_image("bg.png")
+            art = load_image(key, cache=False)
+            if art is None:
+                art = load_image(f"bg_{world_id}.png", cache=False)
+            if art is None:
+                art = load_image("bg.png")
+            if art is not None:
+                bg_cache[key] = art
+                while len(bg_cache) > 3:
+                    bg_cache.pop(next(iter(bg_cache)))
         if art is None:
             return
+        # Tapeta jest rysowana w 2880 px tylko po to, by była ostra na dużym
+        # ekranie. W grze wystarczy rozmiar okna — mniejsza bitmapa to dużo
+        # szybsze przewijanie tła i mniej pamięci przy zmianie świata.
+        screen = self.root.winfo_screenwidth() or WINDOW_W
+        factor = max(1, int(round(art.width() / max(1280, screen))))
+        if factor > 1:
+            art = art.subsample(factor, factor)
         self._bg_world = world_id
         self._background_art = art
         width = self.root.winfo_width() or WINDOW_W
-        height = self.root.winfo_height() or WINDOW_H
+        origin_x, origin_y = self._bg_origin()
         new_item = self.backdrop.create_image(
-            width * 1.4, height / 2, image=art, anchor="center"
+            origin_x + width * 0.4, origin_y, image=art, anchor="center"
         )
         self.backdrop.tag_lower(new_item)
         old_item = self._bg_item
@@ -6047,10 +6330,10 @@ class ClickerApp:
             self.backdrop.delete(self._bg_old)
             self._bg_old = None
         if old_item is None:
-            self.backdrop.coords(new_item, width / 2, height / 2)
+            self.backdrop.coords(new_item, origin_x, origin_y)
             return
         if not self.state.settings.get("animations", True):
-            self.backdrop.coords(new_item, width / 2, height / 2)
+            self.backdrop.coords(new_item, origin_x, origin_y)
             self.backdrop.delete(old_item)
             return
         self._bg_old = old_item
@@ -6064,13 +6347,13 @@ class ClickerApp:
         if not self.root.winfo_exists():
             return
         width = self.root.winfo_width() or WINDOW_W
-        height = self.root.winfo_height() or WINDOW_H
+        origin_x, origin_y = self._bg_origin()
         total = 10
         ease = 1.0 - (1.0 - min(1.0, (step + 1) / total)) ** 2
         self.backdrop.coords(
-            self._bg_item, width / 2 + width * 0.4 * (1.0 - ease), height / 2
+            self._bg_item, origin_x + width * 0.4 * (1.0 - ease), origin_y
         )
-        self.backdrop.coords(self._bg_old, width / 2 - width * 0.4 * ease, height / 2)
+        self.backdrop.coords(self._bg_old, origin_x - width * 0.4 * ease, origin_y)
         if step + 1 < total:
             self._bg_slide_job = self.root.after(
                 18, lambda: self._slide_background(step + 1)
@@ -6110,15 +6393,15 @@ class ClickerApp:
             if self._title_art.width() > 300:
                 self._title_art = self._title_art.subsample(2, 2)
             self._title_item = self.backdrop.create_image(
-                136, 10, image=self._title_art, anchor="nw", tags="ui"
+                96, 6, image=self._title_art, anchor="nw", tags="ui"
             )
         else:
             self._title_item = self.backdrop.create_text(
-                136, 12, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
+                96, 10, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
                 fill=GOLD_SOFT, tags="ui",
             )
         self._subtitle_item = self.backdrop.create_text(
-            138, 60,
+            138, 76,
             text=tr(
                 "Klikaj monetę, kupuj ulepszenia i podróżuj przez kolejne światy.",
                 "Click the coin, buy upgrades and travel through the next worlds.",
@@ -6203,7 +6486,7 @@ class ClickerApp:
         for item, _phase, _speed in self._stars:
             self.backdrop.delete(item)
         self._stars = []
-        for _ in range(max(40, width // 24)):
+        for _ in range(max(36, width // 30)):
             x = random.uniform(8, max(9, width - 8))
             y = random.uniform(4, 106)
             radius = random.choice((1, 1, 1, 2))
@@ -6211,27 +6494,58 @@ class ClickerApp:
                 x - radius, y - radius, x + radius, y + radius, fill="#0e1728", outline=""
             )
             self._stars.append((item, random.uniform(0.0, 6.28), random.uniform(0.5, 1.4)))
+        # drobny pył kosmiczny: wolno unosi się w górę, nadaje głębię
+        for item, *_rest in getattr(self, "_dust", []):
+            self.backdrop.delete(item)
+        self._dust = []
+        height = self.root.winfo_height() or WINDOW_H
+        for _ in range(10):
+            x = random.uniform(6, max(7, width - 6))
+            y = random.uniform(120, max(130, height - 16))
+            radius = random.choice((1, 1, 2))
+            item = self.backdrop.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                fill="#16233d", outline="",
+            )
+            self._dust.append(
+                [item, x, y, random.uniform(0.18, 0.55), random.uniform(0.0, 6.28), radius]
+            )
         self.backdrop.tag_raise("ui")
 
     def _animate_stars(self) -> None:
         self._star_job = None
         if not self.root.winfo_exists():
             return
+        tick = getattr(self, "_star_tick", 0) + 1
+        self._star_tick = tick
         if self.state.settings.get("animations", True):
-            self._star_phase += 0.09
-            for item, phase, speed in self._stars:
-                glow = 0.15 + 0.75 * (0.5 + 0.5 * math.sin(self._star_phase * speed + phase))
-                self.backdrop.itemconfigure(item, fill=mix("#0e1728", "#dfe8ff", glow))
-            # tło dryfuje o kilka pikseli — kadr żyje, ale nie rozprasza
-            if self._bg_item is not None and self._bg_slide_job is None and self._bg_old is None:
-                width = self.root.winfo_width()
-                height = self.root.winfo_height()
-                drift_x = math.sin(self._star_phase * 0.21) * width * 0.006
-                drift_y = math.cos(self._star_phase * 0.16) * height * 0.005
-                self.backdrop.coords(
-                    self._bg_item, width / 2 + drift_x, height / 2 + drift_y
-                )
-        self._star_job = self.root.after(90, self._animate_stars)
+            self._star_phase += 0.12
+            # Gwiazdy migoczą co drugą klatkę — oko tego nie widzi, a canvas
+            # nie przerysowuje kilkudziesięciu elementów 11 razy na sekundę.
+            if tick % 2 == 0:
+                for item, phase, speed in self._stars:
+                    glow = 0.15 + 0.75 * (
+                        0.5 + 0.5 * math.sin(self._star_phase * speed + phase)
+                    )
+                    self.backdrop.itemconfigure(
+                        item, fill=mix("#0e1728", "#dfe8ff", glow)
+                    )
+            if tick % 2 == 0 and getattr(self, "_dust", None):
+                width = self.root.winfo_width() or WINDOW_W
+                height = self.root.winfo_height() or WINDOW_H
+                for entry in self._dust:
+                    item, x, y, speed, phase, radius = entry
+                    y -= speed * 2.0
+                    x += math.sin(self._star_phase * 0.18 + phase) * 0.5
+                    if y < 96:
+                        y = height - 12
+                        x = random.uniform(6, max(7, width - 6))
+                    self.backdrop.coords(
+                        item, x - radius, y - radius, x + radius, y + radius
+                    )
+                    entry[1] = x
+                    entry[2] = y
+        self._star_job = self.root.after(120, self._animate_stars)
 
     def _build_arena(self) -> None:
         arena = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
@@ -6243,15 +6557,18 @@ class ClickerApp:
         self.world_banner = tk.Canvas(
             arena, width=430, height=120, bg=PANEL, highlightthickness=0, bd=0, cursor="hand2"
         )
-        self.world_banner.grid(row=0, column=0, pady=(8, 6))
+        self.world_banner.grid(row=0, column=0, sticky="ew", pady=(8, 6))
         self.world_banner.bind("<Button-1>", lambda _event: self._select_tab("worlds"))
+        self._banner_planet_art: tk.PhotoImage | None = None
+        self._banner_planet_item: int | None = None
+        self._paint_banner()
 
         name_row = tk.Frame(arena, bg=PANEL)
         name_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 0))
         name_row.grid_columnconfigure(1, weight=1)
 
+        # Planeta jest w banerze — nie powtarzamy jej małej kopii przy nazwie.
         self.world_planet = tk.Label(name_row, bg=PANEL, bd=0, highlightthickness=0)
-        self.world_planet.grid(row=0, column=0, padx=(0, 10))
         self._planet_art: tk.PhotoImage | None = None
         self._planet_world: str | None = None
 
@@ -7704,9 +8021,15 @@ class ClickerApp:
         return row + 1
 
     def _set_ui_scale(self, value: int) -> None:
-        """Zapisuje skalę i od razu przelicza okno."""
+        """Zapisuje skalę, wychodzi z pełnego ekranu i przelicza okno."""
         self.state.settings["ui_scale"] = int(value)
         save_state(self.state)
+        # Pełny ekran ignoruje geometry — bez tego kliknięcie skali nic nie robiło.
+        try:
+            if self.root.attributes("-fullscreen"):
+                self.root.attributes("-fullscreen", False)
+        except tk.TclError:
+            pass
         width, height = self._window_size()
         self.root.geometry(f"{width}x{height}")
         self._size = (0, 0)
@@ -7718,7 +8041,13 @@ class ClickerApp:
                 bg=GOLD if active else CHIP_BG,
                 activebackground=GOLD_SOFT if active else PANEL_HOVER,
             )
-        self._toast(tr(f"Skala interfejsu: {value}%", f"Interface scale: {value}%"))
+        self._toast(
+            tr(
+                f"Skala interfejsu: {value}% (tryb okienkowy)",
+                f"Interface scale: {value}% (windowed)",
+            )
+        )
+
 
     def _settings_language(self, parent: tk.Misc, row: int) -> int:
         """Wybór języka gry - zapisuje się w ustawieniach, a te jadą na konto."""
@@ -8592,10 +8921,8 @@ class ClickerApp:
         set_text(self.volume_label, f"{value}%")
         if self.volume_slider is not None:
             self.volume_slider.set_value(value)
-        # MCI zmienia głośność w locie; bez MCI każda zmiana przepisuje cały plik WAV,
-        # więc podgląd tylko przesuwa gałkę, a pliki powstają po puszczeniu suwaka
-        if self.audio.live_volume:
-            self.audio.set_level(value)
+        # Podczas przeciągania tylko przesuwamy gałkę. Każda zmiana głośności
+        # przepisywała cały utwór WAV i zamrażała grę — robimy to raz, po puszczeniu.
 
     def _on_volume_commit(self, value: int) -> None:
         self.state.settings["volume"] = value
@@ -9149,14 +9476,17 @@ class ClickerApp:
         self.tabs[key].tkraise()
         if previous is not None and previous != key and getattr(self, "audio", None) is not None:
             self.audio.play("tab")
+        tab_size = 8 if getattr(self, "_compact_tabs", False) else 10
         for name, button in self.tab_buttons.items():
             if name == key:
-                button.configure(fg=GOLD_SOFT, font=(FONT, 10, "bold"), bg=CHIP_BG)
+                button.configure(fg=GOLD_SOFT, font=(FONT, tab_size, "bold"), bg=CHIP_BG)
             else:
-                button.configure(fg=MUTED, font=(FONT, 10), bg=PANEL)
+                button.configure(fg=MUTED, font=(FONT, tab_size), bg=PANEL)
         self._move_underline(key)
         if key == "players":
             self._refresh_players()
+        # odśwież od razu nowo pokazaną zakładkę — ukryte nie marnują klatek
+        self.refresh()
 
     def _move_underline(self, key: str) -> None:
         button = self.tab_buttons[key]
@@ -9304,21 +9634,29 @@ class ClickerApp:
             self._apply_world_background(world.id)
             if getattr(self, "audio", None) is not None:
                 self.audio.set_world(world.id)
-            art = load_image(f"art_{world.id}.png")
-            if art is not None:
-                self._banner_art = art
-                if self._banner_item is None:
-                    self._banner_item = self.world_banner.create_image(
-                        0, 0, image=art, anchor="nw"
-                    )
-                else:
-                    self.world_banner.itemconfigure(self._banner_item, image=art)
             if world.id != self._planet_world:
                 self._planet_world = world.id
                 planet = load_image(f"planet_{world.id}.png", cache=False)
                 if planet is not None:
                     self._planet_art = planet.subsample(4)
                     self.world_planet.configure(image=self._planet_art)
+                    # Ta sama planeta trafia też do banera świata, po prawej
+                    # stronie — duża, czytelna grafika zamiast samego kadru tła.
+                    banner_h = self.world_banner.winfo_height() or 120
+                    if banner_h < 60:
+                        banner_h = 120
+                    # w niskim oknie baner jest niższy — planeta też musi się zmieścić
+                    banner_planet = planet.subsample(4 if banner_h >= 110 else 6)
+                    self._banner_planet_art = banner_planet
+                    if self._banner_planet_item is None:
+                        self._banner_planet_item = self.world_banner.create_image(
+                            356, banner_h / 2, image=banner_planet, anchor="center"
+                        )
+                    else:
+                        self.world_banner.itemconfigure(
+                            self._banner_planet_item, image=banner_planet
+                        )
+                    self.world_banner.tag_raise(self._banner_planet_item)
 
         self.backdrop.itemconfigure(
             self._chip_text,
@@ -9338,21 +9676,23 @@ class ClickerApp:
             ),
         )
 
-        for upgrade in UPGRADES:
-            level = state.levels[upgrade.id]
-            count = self._effective_count(upgrade)
-            cost = bulk_cost(upgrade, level, count)
-            self.rows[upgrade.id].refresh(level, cost, state.coins >= cost, count)
+        if getattr(self, "_current_tab", None) == "upgrades":
+            for upgrade in UPGRADES:
+                level = state.levels[upgrade.id]
+                count = self._effective_count(upgrade)
+                cost = bulk_cost(upgrade, level, count)
+                self.rows[upgrade.id].refresh(level, cost, state.coins >= cost, count)
 
         owned_worlds = state.unlocked_worlds()
         owned_ids = {w.id for w in owned_worlds}
-        for w in WORLDS:
-            self.world_rows[w.id].refresh(
-                w.id in owned_ids,
-                w.id == state.world_id,
-                state.coins,
-                state.prestige,
-            )
+        if getattr(self, "_current_tab", None) == "worlds":
+            for w in WORLDS:
+                self.world_rows[w.id].refresh(
+                    w.id in owned_ids,
+                    w.id == state.world_id,
+                    state.coins,
+                    state.prestige,
+                )
         set_text(
             self.world_summary,
             tr(
@@ -9948,7 +10288,8 @@ class ClickerApp:
         self.coin.burst(x, y, self.state.world_info().shine)
         self.coin.float_text(f"+{fmt(gain)}", x, y)
         self.audio.play("click")
-        self._after_change()
+        # bez pełnego refresh na każdy klik: przy spamie to była najdroższa rzecz
+        self._after_change(refresh=False)
 
     def buy_upgrade(self, upgrade_id: str) -> None:
         upgrade = next((u for u in UPGRADES if u.id == upgrade_id), None)
@@ -10053,7 +10394,7 @@ class ClickerApp:
             self._push_cloud(force=True)
         self._toast(tr("Postęp wyzerowany", "Progress reset"))
 
-    def _after_change(self) -> None:
+    def _after_change(self, refresh: bool = True) -> None:
         fresh = self.state.unlock_achievements()
         done = self.state.check_quests()
         daily = self.state.check_daily_quests()
@@ -10098,6 +10439,15 @@ class ClickerApp:
                     f" (+{int(ACHIEVEMENT_BONUS * 100)}% income, +{GEM_ACHIEVEMENT} ✦)",
                 )
             )
+        # kilka kliknięć w jednej klatce to jedno odświeżenie, nie pięć;
+        # zwykły klik monety nie wymusza go wcale — licznik i tak odświeża tick
+        if refresh and self._refresh_job is None:
+            self._refresh_job = self.root.after(16, self._flush_refresh)
+
+    def _flush_refresh(self) -> None:
+        self._refresh_job = None
+        if not self.root.winfo_exists():
+            return
         self.refresh()
 
     def _toast(self, text: str) -> None:

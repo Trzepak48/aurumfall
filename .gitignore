@@ -3,6 +3,9 @@ build/
 dist/
 *.spec
 
+# IDE
+.idea/
+
 # Zasoby lokalne / narzędziowe
 __pycache__/
 *.pyc
@@ -33,3 +36,4 @@ trailer/
 
 aurumfall_error.log
 assets/audio/music_*.mp3
+assets/audio/music_*_level.wav
