@@ -52,26 +52,31 @@ def rgb(*values: int) -> np.ndarray:
 
 
 def _stars(width: int, height: int, count: int, rng: np.random.Generator) -> np.ndarray:
-    """Warstwa gwiazd z poświatą - rysowana w rozmiarze 1/2 i powiększana."""
+    """Warstwa gwiazd z poświatą - rysowana w rozmiarze 1/2 i powiększana.
+
+    Gwiazdy są drobne i stonowane: tło ma być głęboką przestrzenią, a nie
+    deszcz białych kropek, który przykrywa planety.
+    """
+    count = max(60, int(count * 0.72))
     layer = Image.new("L", (width // 2, height // 2), 0)
     draw = ImageDraw.Draw(layer)
     xs = rng.integers(0, width // 2 - 1, count)
     ys = rng.integers(0, height // 2 - 1, count)
     bright = rng.random(count)
     for x, y, b in zip(xs.tolist(), ys.tolist(), bright.tolist(), strict=False):
-        radius = 0.4 + 1.5 * b**3
+        radius = 0.22 + 0.78 * b**4
         draw.ellipse(
             (x - radius, y - radius, x + radius, y + radius),
-            fill=int(140 + 115 * b),
+            fill=int(60 + 150 * b),
         )
-    # kilka jaśniejszych gwiazd z krzyżową poświatą
-    for _ in range(max(6, count // 90)):
+    # pojedyncze jaśniejsze gwiazdy z delikatną krzyżową poświatą
+    for _ in range(max(2, count // 340)):
         x = int(rng.integers(8, width // 2 - 8))
         y = int(rng.integers(8, height // 2 - 8))
-        length = int(rng.integers(3, 9))
-        draw.line((x - length, y, x + length, y), fill=210, width=1)
-        draw.line((x, y - length, x, y + length), fill=210, width=1)
-    layer = layer.filter(ImageFilter.GaussianBlur(0.6))
+        length = int(rng.integers(2, 5))
+        draw.line((x - length, y, x + length, y), fill=145, width=1)
+        draw.line((x, y - length, x, y + length), fill=145, width=1)
+    layer = layer.filter(ImageFilter.GaussianBlur(0.35))
     layer = layer.resize((width, height), Image.BICUBIC)
     return np.asarray(layer, dtype=np.float32) / 255.0
 
@@ -150,6 +155,128 @@ def _bloom(layer: np.ndarray, radius: float) -> np.ndarray:
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
+# Kompozycja kadru: każdy świat ma własny, duży obiekt w tle.
+# pos = (x, y) w ułamkach kadru, size = średnica w ułamkach wysokości.
+HEROES: dict[str, dict] = {
+    "earth": {"pos": (0.920, 0.520), "size": 0.520, "blur": 1.5,
+              "glow": (0.32, 0.58, 0.95, 0.55)},
+    "moon": {"pos": (0.085, 0.470), "size": 0.420, "blur": 1.1,
+             "glow": (0.70, 0.74, 0.88, 0.32)},
+    "mars": {"pos": (0.095, 0.500), "size": 0.430, "blur": 1.0, "gain": 1.18,
+             "glow": (0.95, 0.46, 0.26, 0.45)},
+    "saturn": {"pos": (0.900, 0.500), "size": 0.500, "blur": 1.1, "gain": 1.12,
+               "glow": (0.88, 0.82, 0.64, 0.38)},
+    "galaxy": {"pos": (0.175, 0.430), "size": 0.500, "blur": 0.7, "gain": 1.25,
+               "glow": (0.62, 0.46, 0.95, 0.50)},
+    "nebula": {"pos": (0.880, 0.500), "size": 0.440, "blur": 1.3, "gain": 1.22,
+               "glow": (0.32, 0.82, 0.75, 0.48)},
+    "quasar": {"pos": (0.885, 0.450), "size": 0.500, "blur": 0.8,
+               "glow": (0.58, 0.75, 1.0, 0.30)},
+    "void": {"pos": (0.115, 0.550), "size": 0.380, "blur": 1.0, "gain": 1.30,
+             "glow": (0.36, 0.78, 0.52, 0.34)},
+    "singularity": {"pos": (0.885, 0.500), "size": 0.480, "blur": 0.8,
+                    "glow": (1.0, 0.80, 0.40, 0.52)},
+    "dream": {"pos": (0.120, 0.470), "size": 0.400, "blur": 1.3, "gain": 1.22,
+              "glow": (0.72, 0.60, 1.0, 0.46)},
+    "aurum": {"pos": (0.885, 0.520), "size": 0.470, "blur": 1.1, "gain": 1.48,
+              "glow": (1.0, 0.78, 0.32, 0.52)},
+}
+
+# Mniejsze ciała nieba: księżyce, bliźniacze galaktyki i odległe światy.
+# (plik, x, y, średnica w ułamkach wysokości, krycie, rozmycie)
+SKY_MATES: dict[str, tuple[tuple[str, float, float, float, float, float], ...]] = {
+    "earth": (("planet_moon.png", 0.620, 0.205, 0.032, 0.92, 0.4),),
+    "moon": (("planet_earth.png", 0.840, 0.220, 0.072, 0.96, 0.5),),
+    "mars": (
+        ("planet_moon.png", 0.300, 0.190, 0.011, 0.70, 0.3),
+        ("planet_moon.png", 0.690, 0.235, 0.007, 0.55, 0.3),
+    ),
+    "saturn": (("planet_moon.png", 0.700, 0.200, 0.026, 0.72, 0.4),),
+    "galaxy": (("planet_galaxy.png", 0.780, 0.205, 0.062, 0.52, 1.2),),
+    "void": (("planet_galaxy.png", 0.820, 0.200, 0.040, 0.34, 1.1),),
+    "dream": (("planet_moon.png", 0.740, 0.205, 0.028, 0.55, 0.9),),
+}
+
+
+def _asset_sprite(name: str, diameter: int, blur: float) -> np.ndarray | None:
+    """Gotowa grafika obiektu jako sprite RGBA w docelowej wielkości."""
+    path = ASSETS / name
+    if not path.is_file():
+        return None
+    art = Image.open(path).convert("RGBA")
+    art = art.resize((max(8, diameter), max(8, diameter)), Image.LANCZOS)
+    if blur > 0.0:
+        art = art.filter(ImageFilter.GaussianBlur(blur))
+    return np.asarray(art, dtype=np.float32) / 255.0
+
+
+def _paint_sprite(
+    image: np.ndarray, sprite: np.ndarray, cx: float, cy: float, alpha: float = 1.0
+) -> None:
+    """Wkleja sprite z przezroczystością, obcinając to, co poza kadrem."""
+    height, width = image.shape[:2]
+    diameter = sprite.shape[0]
+    x0 = int(round(cx - diameter / 2.0))
+    y0 = int(round(cy - diameter / 2.0))
+    dx0, dy0 = max(0, x0), max(0, y0)
+    dx1, dy1 = min(width, x0 + diameter), min(height, y0 + diameter)
+    if dx1 <= dx0 or dy1 <= dy0:
+        return
+    sx0, sy0 = dx0 - x0, dy0 - y0
+    sx1, sy1 = sx0 + (dx1 - dx0), sy0 + (dy1 - dy0)
+    part = sprite[sy0:sy1, sx0:sx1]
+    cover = part[..., 3:4] * alpha
+    image[dy0:dy1, dx0:dx1] = (
+        image[dy0:dy1, dx0:dx1] * (1.0 - cover) + part[..., :3] * cover
+    )
+
+
+def _paint_hero(
+    image: np.ndarray, world: str, palette: dict, rng: np.random.Generator
+) -> None:
+    """Duży obiekt świata w kadrze: planeta, galaktyka, kwazar albo czarna dziura."""
+    spec = HEROES.get(world)
+    if spec is None:
+        return
+    cx, cy = spec["pos"]
+    diameter = max(48, int(spec["size"] * H))
+    sprite = _asset_sprite(f"planet_{world}.png", diameter, spec.get("blur", 1.0))
+    if sprite is None:
+        # brak pliku: awaryjnie rysujemy prostą kulę, żeby tło nie było puste
+        if palette.get("planet"):
+            _cx, _cy, radius, light, emissive = palette["planet"]
+            color, mask = _planet(
+                W, H, cx * W, cy * H, diameter * 0.5, (light, emissive), rng
+            )
+            image *= 1.0 - mask[..., None] * 0.90
+            image += color * 0.78
+        return
+    glow_r, glow_g, glow_b, glow_gain = spec.get("glow", (1.0, 1.0, 1.0, 0.0))
+    if glow_gain > 0.0:
+        # poświata wokół obiektu: atmosfera i rozproszone światło w próżni
+        bloom = _glow_blob(W, H, cx * W, cy * H, diameter * 0.56, glow_gain)
+        image += np.array((glow_r, glow_g, glow_b), np.float32)[None, None, :] * (
+            bloom[..., None]
+        )
+    gain = spec.get("gain", 1.0)
+    if gain != 1.0:
+        sprite = sprite.copy()
+        sprite[..., :3] = np.clip(sprite[..., :3] * gain + (gain - 1.0) * 0.05, 0.0, 1.0)
+    _paint_sprite(image, sprite, cx * W, cy * H, spec.get("alpha", 0.96))
+
+
+def _paint_sky_mates(image: np.ndarray, world: str) -> None:
+    """Drugi plan: księżyce i odległe obiekty, które budują głębię kadru."""
+    for name, fx, fy, size, alpha, blur in SKY_MATES.get(world, ()):
+        diameter = max(6, int(size * H))
+        sprite = _asset_sprite(name, diameter, blur)
+        if sprite is not None:
+            # małe ciała są jaśniejsze, żeby nie znikały jako ciemne plamki
+            sprite = sprite.copy()
+            sprite[..., :3] = np.clip(sprite[..., :3] * 1.35 + 0.03, 0.0, 1.0)
+            _paint_sprite(image, sprite, fx * W, fy * H, alpha)
+
+
 def build_background(world: str, palette: dict) -> np.ndarray:
     rng = np.random.default_rng(abs(hash(world)) % 2**32)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
@@ -178,13 +305,14 @@ def build_background(world: str, palette: dict) -> np.ndarray:
         band * ridge * palette.get("aurora_gain", 0.16)
     )[..., None]
 
-    # mgławice: dwie warstwy szumu w kolorach akcentu
+    # mgławice: dwie warstwy szumu w kolorach akcentu. Wyższa częstotliwość
+    # siatki rozbija chmury na strzępy — bez dużych, prostokątnych płatów.
     for color, gain, scale in (
-        (accent, palette["accent_gain"], 3),
-        (accent2, palette["accent2_gain"], 6),
+        (accent, palette["accent_gain"], 8),
+        (accent2, palette["accent2_gain"], 15),
     ):
         clouds = fbm(W, H, 6, rng, base=scale)
-        clouds = np.clip((clouds - 0.44) * 2.6, 0.0, 1.0) ** 1.5
+        clouds = np.clip((clouds - 0.46) * 2.4, 0.0, 1.0) ** 1.45
         image += color[None, None, :] * (clouds * gain)[..., None]
 
     # włókna: drobny szum tylko tam, gdzie mgławica jest gęsta
@@ -208,68 +336,19 @@ def build_background(world: str, palette: dict) -> np.ndarray:
     # gwiazdy leżą pod planetą - kula musi je zasłaniać
     stars = _stars(W, H, palette.get("stars", 900), rng)
     tint = np.array(palette.get("star_tint", [255, 245, 225]), dtype=np.float32) / 255.0
-    image += tint[None, None, :] * (stars * palette.get("star_gain", 0.85))[..., None]
+    image += tint[None, None, :] * (stars * palette.get("star_gain", 0.85) * 0.72)[..., None]
     # druga, chłodniejsza warstwa gwiazd + poświata wokół najjaśniejszych
-    dust = _stars(W, H, int(palette.get("stars", 900) * 0.45), rng)
+    dust = _stars(W, H, int(palette.get("stars", 900) * 0.32), rng)
     tint2 = np.array(palette.get("star_tint2", [186, 210, 255]), dtype=np.float32) / 255.0
-    image += tint2[None, None, :] * (dust * 0.55)[..., None]
-    image += tint[None, None, :] * (_bloom(stars, 5.0) * 0.30)[..., None]
+    image += tint2[None, None, :] * (dust * 0.38)[..., None]
+    image += tint[None, None, :] * (_bloom(stars, 5.0) * 0.22)[..., None]
 
-    # Realistyczna planeta w tle: korzystamy z gotowej grafiki świata,
-    # zamiast uproszczonej kuli proceduralnej.
-    planet_asset = ASSETS / f"planet_{world}.png"
-    use_planet_asset = planet_asset.is_file()
-    ring_alpha = None
-    if palette.get("rings") and not use_planet_asset:
-        rcx, rcy, rr = palette["rings"]
-        ring_alpha = _rings(W, H, rcx * W, (rcy - 0.05) * H, rr * W * 0.72)
-        ring_color = np.array(
-            palette.get("ring_color", [236, 226, 204]), dtype=np.float32
-        ) / 255.0
-        far = ring_alpha * (yy < rcy * H)
-        image += ring_color[None, None, :] * (far * 0.55)[..., None]
-
-    # kula tła mniejsza i wyżej - grunt oraz poświata mają własne miejsce w kadrze
-    planet_scale = 0.52
-    planet_lift = 0.02
-    if palette.get("planet"):
-        cx, cy, r, light, emissive = palette["planet"]
-        pr = r * planet_scale
-        # kula nie może wyjechać za kadr — kadr ma zostać czysty
-        px = min(max(cx, pr + 0.02), 1.0 - pr - 0.02)
-        py = min(max(cy + planet_lift, pr + 0.04), 1.0 - pr)
-        if use_planet_asset:
-            art = Image.open(planet_asset).convert("RGBA")
-            diameter = max(16, int(2.0 * pr * W / 0.92))
-            art = art.resize((diameter, diameter), Image.LANCZOS)
-            art = art.filter(ImageFilter.GaussianBlur(max(0.5, diameter / 700.0)))
-            arr = np.asarray(art, dtype=np.float32) / 255.0
-            alpha = arr[..., 3] * 0.95
-            rgb = arr[..., :3] * 0.95
-            x0 = int(px * W) - diameter // 2
-            y0 = int(py * H) - diameter // 2
-            dx0, dy0 = max(0, x0), max(0, y0)
-            dx1, dy1 = min(W, x0 + diameter), min(H, y0 + diameter)
-            sx0, sy0 = dx0 - x0, dy0 - y0
-            sx1, sy1 = sx0 + (dx1 - dx0), sy0 + (dy1 - dy0)
-            a = alpha[sy0:sy1, sx0:sx1, None]
-            image[dy0:dy1, dx0:dx1] = (
-                image[dy0:dy1, dx0:dx1] * (1.0 - a)
-                + rgb[sy0:sy1, sx0:sx1] * a
-            )
-        else:
-            color, mask = _planet(
-                W, H, px * W, py * H, pr * W, (light, emissive), rng
-            )
-            image = image * (1 - mask[..., None] * 0.90) + color * 0.78
-
-    if ring_alpha is not None and palette.get("rings") and not use_planet_asset:
-        rcx, rcy, _rr = palette["rings"]
-        near = ring_alpha * (yy >= (rcy + planet_lift) * H)
-        image += ring_color[None, None, :] * (near * 0.68)[..., None]
-
-    # otoczenie planety: grunt, słońce, kryształy, pył
-    _apply_props(image, rng, world, palette)
+    # Najpierw to, co leży za planetą (słońce, dżety, mgła), potem duży obiekt
+    # świata, a na końcu plan pierwszy: grunt, wydmy, wyspy i pył.
+    _apply_props(image, rng, world, palette, front=False)
+    _paint_hero(image, world, palette, rng)
+    _paint_sky_mates(image, world)
+    _apply_props(image, rng, world, palette, front=True)
 
     # winieta
     radial = np.sqrt(((nx - 0.5) * 1.15) ** 2 + ((ny - 0.5) * 0.95) ** 2)
@@ -314,6 +393,7 @@ PALETTES: dict[str, dict] = {
         "top": (24, 18, 52), "bottom": (6, 5, 16),
         "accent": (130, 90, 220), "accent_gain": 0.34, "accent2": (220, 150, 255), "accent2_gain": 0.16,
         "glow": (0.78, 0.28, 0.42, 0.45, (200, 150, 255)),
+        "mist_gain": 0.14,
         "stars": 1500, "star_gain": 0.9, "star_tint": (235, 220, 255),
     },
     "nebula": {
@@ -326,11 +406,13 @@ PALETTES: dict[str, dict] = {
         "top": (18, 26, 56), "bottom": (5, 7, 18),
         "accent": (110, 160, 255), "accent_gain": 0.32, "accent2": (235, 245, 255), "accent2_gain": 0.22,
         "glow": (0.5, 0.5, 0.26, 0.55, (200, 225, 255)),
+        "mist_gain": 0.10,
         "stars": 1600, "star_gain": 1.0, "star_tint": (235, 245, 255),
     },
     "void": {
         "top": (8, 14, 16), "bottom": (2, 4, 5),
         "accent": (50, 160, 90), "accent_gain": 0.20, "accent2": (120, 255, 170), "accent2_gain": 0.08,
+        "mist_gain": 0.06,
         "stars": 700, "star_gain": 0.75, "star_tint": (200, 255, 220), "min_light": 0.15,
     },
     "singularity": {
@@ -338,6 +420,7 @@ PALETTES: dict[str, dict] = {
         "accent": (240, 190, 80), "accent_gain": 0.34, "accent2": (255, 235, 170), "accent2_gain": 0.18,
         "glow": (0.5, 0.5, 0.30, 0.55, (255, 210, 120)),
         "planet": (0.30, 0.62, 0.20, rgb(255, 240, 190), rgb(190, 130, 30)),
+        "mist_gain": 0.12,
         "stars": 1200, "star_gain": 0.9, "star_tint": (255, 235, 200),
     },
     "dream": {
@@ -350,6 +433,7 @@ PALETTES: dict[str, dict] = {
         "top": (44, 30, 6), "bottom": (9, 6, 2),
         "accent": (245, 197, 66), "accent_gain": 0.36, "accent2": (255, 235, 160), "accent2_gain": 0.20,
         "glow": (0.5, 0.18, 0.34, 0.42, (255, 205, 90)),
+        "mist_gain": 0.12,
         "stars": 1300, "star_gain": 0.95, "star_tint": (255, 240, 200),
     },
 }
@@ -385,15 +469,15 @@ def write_backgrounds(only: list[str] | None = None) -> None:
 SCENES: dict[str, dict] = {
     "earth": {"style": "ocean", "props": ("hills",)},
     "moon": {"style": "rock", "props": ("craters",)},
-    "mars": {"style": "rust", "props": ("sun", "dunes")},
+    "mars": {"style": "rust", "props": ("sun", "dunes", "dust_horizon")},
     "saturn": {"style": "gas", "props": ("ice_ridge",)},
-    "galaxy": {"style": "spiral", "props": ()},
-    "nebula": {"style": "cloud", "props": ()},
-    "quasar": {"style": "beam", "props": ("beams",)},
-    "void": {"style": "void", "props": ("mist",)},
-    "singularity": {"style": "hole", "props": ()},
+    "galaxy": {"style": "spiral", "props": ("dust_horizon",)},
+    "nebula": {"style": "cloud", "props": ("dust_horizon",)},
+    "quasar": {"style": "beam", "props": ("dust_horizon",)},
+    "void": {"style": "void", "props": ("mist", "dust_horizon")},
+    "singularity": {"style": "hole", "props": ("dust_horizon",)},
     "dream": {"style": "dream", "props": ("islands",)},
-    "aurum": {"style": "gold", "props": ("dust",)},
+    "aurum": {"style": "gold", "props": ("dust", "dust_horizon")},
 }
 
 
@@ -402,7 +486,14 @@ def _smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
-def _horizon(image: np.ndarray, rng: np.random.Generator, color: tuple, y: float, amp: float) -> None:
+def _horizon(
+    image: np.ndarray,
+    rng: np.random.Generator,
+    color: tuple,
+    y: float,
+    amp: float,
+    rim: tuple | None = None,
+) -> None:
     """Ciemny grzbiet na dole kadru — grunt, wydmy albo wzgórza."""
     height, width = image.shape[:2]
     xs = np.linspace(0.0, 1.0, width, dtype=np.float32)
@@ -412,19 +503,29 @@ def _horizon(image: np.ndarray, rng: np.random.Generator, color: tuple, y: float
     line = y + amp * wave
     yy = np.arange(height, dtype=np.float32)[:, None] / height
     mask = _smoothstep(-0.5, 0.5, (yy - line[None, :]) * 420.0)
+    if rim is not None:
+        # rozproszone światło atmosfery tuż nad grzbietem — krawędź nie jest czarna
+        halo = np.exp(-(((yy - line[None, :]) * 26.0) ** 2)) * (yy < line[None, :])
+        image += np.array(rim, dtype=np.float32)[None, None, :] * halo[..., None] * 0.45
     image *= 1.0 - mask[..., None] * 0.9
     image += np.array(color, dtype=np.float32)[None, None, :] * mask[..., None]
+    # faktura gruntu: bez niej grzbiet jest płaskim, jednolitym pasem
+    grain = fbm(width, height, 4, rng, base=18) - 0.5
+    image += (grain * 0.035)[..., None] * mask[..., None]
 
 
 def _sun(image: np.ndarray, cx: float = 0.70, cy: float = 0.33, radius: float = 0.14) -> None:
-    """Ogromne, gorące słońce nad horyzontem."""
+    """Gorące słońce nad horyzontem: miękkie, rozmyte w pyle, bez twardej tarczy."""
     height, width = image.shape[:2]
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
     dist = np.sqrt((xx - cx * width) ** 2 + (yy - cy * height) ** 2) / (radius * width)
-    glow = np.exp(-np.clip(dist - 1.0, 0.0, None) * 3.0)
-    disk = _smoothstep(1.02, 0.96, dist)
-    color = np.array((1.0, 0.62, 0.28), dtype=np.float32)
-    image += color[None, None, :] * (glow * 0.55 + disk * 1.05)[..., None]
+    corona = np.exp(-np.clip(dist - 0.85, 0.0, None) * 3.1) * 0.42
+    disk = _smoothstep(1.06, 0.62, dist)
+    core = np.exp(-(dist * dist) / 0.055) * 0.85
+    warm = np.array((1.0, 0.60, 0.26), dtype=np.float32)
+    white = np.array((1.0, 0.92, 0.74), dtype=np.float32)
+    image += warm[None, None, :] * (corona + disk * 0.72)[..., None]
+    image += white[None, None, :] * core[..., None]
 
 
 def _craters(image: np.ndarray, rng: np.random.Generator, count: int = 30) -> None:
@@ -444,26 +545,34 @@ def _craters(image: np.ndarray, rng: np.random.Generator, count: int = 30) -> No
 
 
 def _islands(image: np.ndarray, rng: np.random.Generator, palette: dict) -> None:
-    """Sen: ciemne wyspy wiszące w mgle, z jasną krawędzią od dołu."""
+    """Sen: świetlne łachy mgły unoszące się nad horyzontem.
+
+    Wcześniej były tu ciemne, płaskie elipsy, które wyglądały jak spodki.
+    Teraz to miękkie, prześwietlone obłoki z delikatnym cieniem od spodu.
+    """
     height, width = image.shape[:2]
-    layer = Image.new("L", (width, height), 0)
-    draw = ImageDraw.Draw(layer)
-    for _ in range(9):
-        cx = float(rng.uniform(0.04, 0.96)) * width
-        cy = float(rng.uniform(0.26, 0.68)) * height
-        rx = float(rng.uniform(0.035, 0.10)) * width
-        ry = rx * float(rng.uniform(0.20, 0.30))
-        draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=225)
-        draw.ellipse((cx - rx * 0.9, cy + ry * 0.1, cx + rx * 0.9, cy + ry * 0.45), fill=255)
-    layer = layer.filter(ImageFilter.GaussianBlur(1.6))
-    mask = np.asarray(layer, dtype=np.float32)[..., None] / 255.0
+    small = fbm(max(24, width // 3), max(16, height // 3), 5, rng, base=4)
+    layer = Image.fromarray((np.clip(small, 0.0, 1.0) * 255).astype(np.uint8), "L")
+    layer = layer.resize((width, height), Image.BICUBIC).filter(
+        ImageFilter.GaussianBlur(width * 0.0045)
+    )
+    noise = np.asarray(layer, dtype=np.float32) / 255.0
+    yy = np.arange(height, dtype=np.float32)[:, None] / height
+    envelope = np.exp(-(((yy - 0.44) / 0.19) ** 2))
+    mask = np.clip((noise - 0.50) * 2.6, 0.0, 1.0) ** 1.35
+    mask *= envelope
     accent = np.array(palette["accent2"], dtype=np.float32) / 255.0
-    image *= 1.0 - mask * 0.55
-    image += accent[None, None, :] * mask * 0.30
+    image *= 1.0 - mask[..., None] * 0.20
+    image += accent[None, None, :] * (mask * 0.22)[..., None]
 
 
-def _mist(image: np.ndarray, rng: np.random.Generator, palette: dict) -> None:
-    """Pustka: ledwo widoczna zielona mgła wokół centrum kadru."""
+def _mist(
+    image: np.ndarray,
+    rng: np.random.Generator,
+    palette: dict,
+    gain: float | None = None,
+) -> None:
+    """Pustka: ledwo widoczna mgła wokół centrum kadru."""
     height, width = image.shape[:2]
     small = fbm(width // 4, height // 4, 5, rng, base=3)
     layer = Image.fromarray((np.clip(small, 0.0, 1.0) * 255).astype(np.uint8), "L")
@@ -472,7 +581,9 @@ def _mist(image: np.ndarray, rng: np.random.Generator, palette: dict) -> None:
     )
     mask = np.asarray(layer, dtype=np.float32) / 255.0
     accent = np.array(palette["accent"], dtype=np.float32) / 255.0
-    image += accent[None, None, :] * (mask * 0.20)[..., None]
+    if gain is None:
+        gain = float(palette.get("mist_gain", 0.20))
+    image += accent[None, None, :] * (mask * gain)[..., None]
 
 
 def _beams(image: np.ndarray, rng: np.random.Generator, palette: dict) -> None:
@@ -507,12 +618,27 @@ def _gold_dust(image: np.ndarray, rng: np.random.Generator, palette: dict) -> No
     image += accent[None, None, :] * mask * 0.65
 
 
-def _apply_props(image: np.ndarray, rng: np.random.Generator, world: str, palette: dict) -> None:
-    """Elementy otoczenia, które odróżniają światy od siebie."""
+_BACK_PROPS = {"sun", "beams", "mist"}
+
+
+def _apply_props(
+    image: np.ndarray,
+    rng: np.random.Generator,
+    world: str,
+    palette: dict,
+    front: bool = True,
+) -> None:
+    """Elementy otoczenia, które odróżniają światy od siebie.
+
+    `front=False` rysuje tylko to, co ma leżeć za planetą (słońce, dżety, mgła).
+    """
     scene = SCENES.get(world, {})
     for prop in scene.get("props", ()):
+        if (prop in _BACK_PROPS) != (not front):
+            continue
         if prop == "hills":
-            _horizon(image, rng, (0.010, 0.025, 0.050), 0.87, 0.045)
+            _horizon(image, rng, (0.010, 0.025, 0.050), 0.87, 0.045,
+                     rim=(0.10, 0.20, 0.38))
             _horizon(image, rng, (0.020, 0.040, 0.070), 0.94, 0.030)
         elif prop == "dunes":
             _horizon(image, rng, (0.30, 0.10, 0.045), 0.80, 0.035)
@@ -525,7 +651,17 @@ def _apply_props(image: np.ndarray, rng: np.random.Generator, world: str, palett
             _horizon(image, rng, (0.09, 0.14, 0.21), 0.90, 0.022)
             _horizon(image, rng, (0.13, 0.20, 0.29), 0.965, 0.012)
         elif prop == "sun":
-            _sun(image)
+            # po stronie, z której oświetlona jest tarcza planety (górna-lewa)
+            _sun(image, 0.130, 0.220, 0.048)
+        elif prop == "dust_horizon":
+            # miękka mgła i gaz na dole kadru — bez powtarzanego grzbietu gór
+            height, width = image.shape[:2]
+            yy = np.arange(height, dtype=np.float32)[:, None] / height
+            band = _smoothstep(0.70, 1.02, yy)
+            image *= 1.0 - band[..., None] * 0.38
+            _mist(image, rng, palette)
+            accent = np.array(palette["accent"], dtype=np.float32) / 255.0
+            image += accent[None, None, :] * (band * 0.10)[..., None]
         elif prop == "islands":
             _islands(image, rng, palette)
         elif prop == "dust":
@@ -571,28 +707,47 @@ def _soft_mask(mask: np.ndarray, radius: float) -> np.ndarray:
     return np.asarray(img, dtype=np.float32) / 255.0
 
 
-def _crater_maps(size: int, rng: np.random.Generator, count: int) -> tuple[np.ndarray, np.ndarray]:
-    """Dno i pierścień kraterów. Wysokość z tych masek daje prawdziwe cienie 3D."""
+def _crater_maps(
+    size: int, rng: np.random.Generator, count: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Dno, pierścień i wyrzut kraterów — wysokość z masek daje cienie 3D."""
     floor = Image.new("L", (size, size), 0)
     rim = Image.new("L", (size, size), 0)
+    rays = Image.new("L", (size, size), 0)
     df = ImageDraw.Draw(floor)
     dr = ImageDraw.Draw(rim)
+    da = ImageDraw.Draw(rays)
     for _ in range(count):
-        cx = float(rng.uniform(size * 0.02, size * 0.98))
-        cy = float(rng.uniform(size * 0.02, size * 0.98))
-        radius = float(rng.uniform(size * 0.004, size * 0.021))
+        cx = float(rng.uniform(size * 0.01, size * 0.99))
+        cy = float(rng.uniform(size * 0.01, size * 0.99))
+        radius = float(rng.uniform(size * 0.0035, size * 0.020))
+        # dno lekko mniejsze od pierścienia: krater ma realną głębokość
         df.ellipse(
-            (cx - radius, cy - radius, cx + radius, cy + radius),
-            fill=int(rng.uniform(170, 255)),
+            (cx - radius * 0.93, cy - radius * 0.93,
+             cx + radius * 0.93, cy + radius * 0.93),
+            fill=int(rng.uniform(180, 255)),
         )
         dr.ellipse(
             (cx - radius, cy - radius, cx + radius, cy + radius),
             outline=255,
-            width=max(1, int(size * 0.0018)),
+            width=max(1, int(radius * 0.15)),
         )
+        # jasna pokrywa wyrzutu wokół większych uderzeń: szeroka mgiełka,
+        # nie cienki okrąg (cienki pierścień wyglądał jak narysowane kółko)
+        if radius > size * 0.009:
+            er = radius * float(rng.uniform(1.5, 2.2))
+            da.ellipse(
+                (cx - er, cy - er, cx + er, cy + er),
+                fill=int(rng.uniform(35, 70)),
+            )
+        # centralny szczyt w dużych, świeżych kraterach
+        if radius > size * 0.013 and rng.random() > 0.45:
+            pr = radius * 0.15
+            dr.ellipse((cx - pr, cy - pr, cx + pr, cy + pr), fill=235)
     return (
-        _soft_mask(np.asarray(floor, dtype=np.float32) / 255.0, size * 0.0016),
-        _soft_mask(np.asarray(rim, dtype=np.float32) / 255.0, size * 0.0012),
+        _soft_mask(np.asarray(floor, dtype=np.float32) / 255.0, size * 0.0014),
+        _soft_mask(np.asarray(rim, dtype=np.float32) / 255.0, size * 0.0011),
+        _soft_mask(np.asarray(rays, dtype=np.float32) / 255.0, size * 0.0080),
     )
 
 
@@ -616,83 +771,147 @@ def _planet_texture(
     spec = zero
 
     if style == "ocean":
-        height = fbm(size, size, 6, rng, base=5)
-        detail = fbm(size, size, 7, rng, base=13)
-        cont = _smoothstep(0.468, 0.522, height + 0.07 * (detail - 0.5))
-        depth = _smoothstep(0.20, 0.468, height)
-        deep = np.array((0.014, 0.070, 0.235), np.float32)
-        mid = np.array((0.030, 0.215, 0.455), np.float32)
-        shelf = np.array((0.090, 0.400, 0.530), np.float32)
-        ocean = deep + (mid - deep) * depth[..., None]
-        ocean = ocean + (shelf - ocean) * _smoothstep(0.435, 0.468, height)[..., None]
-        green = np.array((0.135, 0.320, 0.125), np.float32)
-        dry = np.array((0.640, 0.540, 0.320), np.float32)
-        biome = _smoothstep(0.35, 0.75, fbm(size, size, 4, rng, base=10))
-        land_col = green + (dry - green) * biome[..., None]
-        mountains = _smoothstep(0.58, 0.78, height + 0.12 * (detail - 0.5))
-        stone = np.array((0.66, 0.64, 0.60), np.float32)
-        land_col = land_col * (1.0 - 0.60 * mountains[..., None]) + stone * (
-            0.60 * mountains[..., None]
+        height = fbm(size, size, 5, rng, base=4)
+        detail = fbm(size, size, 8, rng, base=14)
+        micro = fbm(size, size, 7, rng, base=30)
+        warp = fbm(size, size, 4, rng, base=9)
+        # kontynenty z rozczłonkowaną linią brzegową i drobnymi wyspami
+        land = (
+            height
+            + 0.15 * (detail - 0.5)
+            + 0.05 * (micro - 0.5)
+            + 0.03 * (warp - 0.5)
         )
-        surface = ocean * (1.0 - cont[..., None]) + land_col * cont[..., None]
-        polar = _smoothstep(0.84, 0.95, np.abs(ynorm))
+        cont = _smoothstep(0.492, 0.510, land)
+        islands = _smoothstep(0.505, 0.522, land + 0.05 * (micro - 0.5))
+        land_mask = np.clip(cont + 0.55 * islands * (1.0 - cont), 0.0, 1.0)
+        depth = _smoothstep(0.16, 0.492, height)
+        deep = np.array((0.010, 0.055, 0.190), np.float32)
+        mid = np.array((0.025, 0.190, 0.420), np.float32)
+        shelf = np.array((0.075, 0.430, 0.520), np.float32)
+        ocean = deep + (mid - deep) * depth[..., None]
+        shelf_mask = _smoothstep(0.448, 0.492, land) * (1.0 - land_mask)
+        ocean = ocean + (shelf - ocean) * shelf_mask[..., None]
+        # drobna faktura fal na otwartym oceanie
+        waves = 0.5 + 0.5 * np.sin(ynorm * 52.0 + detail * 24.0)
+        ocean *= (0.94 + 0.10 * waves)[..., None]
+        ridge = _ridged(size, rng, 6, 12)
+        biome = _smoothstep(0.32, 0.74, fbm(size, size, 4, rng, base=6))
+        green = np.array((0.120, 0.300, 0.115), np.float32)
+        forest = np.array((0.055, 0.190, 0.075), np.float32)
+        dry = np.array((0.620, 0.510, 0.290), np.float32)
+        sand = np.array((0.780, 0.690, 0.470), np.float32)
+        desert_band = np.exp(-(((np.abs(ynorm) - 0.33) / 0.20) ** 2))
+        dryness = np.clip(biome * 0.75 + desert_band * 0.45, 0.0, 1.0)
+        land_col = forest + (green - forest) * _smoothstep(0.18, 0.55, biome)[..., None]
+        land_col = land_col + (dry - land_col) * _smoothstep(0.52, 0.88, dryness)[..., None]
+        coast = _smoothstep(0.492, 0.505, land) * (
+            1.0 - _smoothstep(0.505, 0.540, land)
+        )
+        land_col = land_col + (sand - land_col) * (0.55 * coast)[..., None]
+        mountains = _smoothstep(0.60, 0.80, land + 0.18 * (ridge - 0.5))
+        stone = np.array((0.55, 0.53, 0.50), np.float32)
+        land_col = land_col * (1.0 - 0.62 * mountains[..., None]) + stone * (
+            0.62 * mountains[..., None]
+        )
+        snow = _smoothstep(0.86, 0.97, land + 0.14 * ridge + 0.10 * np.abs(ynorm))
+        land_col = land_col * (1.0 - snow[..., None]) + np.array(
+            (0.94, 0.96, 0.99), np.float32
+        ) * snow[..., None]
+        surface = ocean * (1.0 - land_mask[..., None]) + land_col * land_mask[..., None]
+        polar = _smoothstep(0.86, 0.95, np.abs(ynorm) + 0.04 * (micro - 0.5))
         surface = surface * (1.0 - polar[..., None]) + np.array(
             (0.93, 0.96, 1.0), np.float32
         ) * polar[..., None]
-        cloud_noise = fbm(size, size, 6, rng, base=16)
-        warp = fbm(size, size, 4, rng, base=6)
-        swirl = 0.5 + 0.5 * np.sin(ynorm * 22.0 + warp * 9.0 + nx * 5.0)
-        clouds = _smoothstep(0.58, 0.70, cloud_noise * 0.82 + swirl * 0.18)
+        # chmury: kłęby, wysokie cirrusy i ich cień na powierzchni
+        cloud_noise = fbm(size, size, 7, rng, base=18)
+        cloud_fine = fbm(size, size, 6, rng, base=38)
+        warp2 = fbm(size, size, 4, rng, base=8)
+        swirl = 0.5 + 0.5 * np.sin(ynorm * 26.0 + warp2 * 11.0 + nx * 3.0)
+        cumulus = _smoothstep(0.55, 0.66, cloud_noise * 0.78 + swirl * 0.22)
+        cirrus = _smoothstep(0.62, 0.73, cloud_fine) * 0.30
+        clouds = _soft_mask(
+            np.clip(cumulus + cirrus * (1.0 - cumulus), 0.0, 1.0), size * 0.0016
+        )
         clouds *= 1.0 - polar
-        clouds = _soft_mask(clouds, size * 0.002) * 0.72
+        clouds *= 0.78
+        shadow = np.roll(
+            np.roll(clouds, max(1, int(size * 0.014)), axis=0),
+            max(1, int(size * 0.012)),
+            axis=1,
+        )
+        surface *= (1.0 - 0.20 * shadow)[..., None]
         surface = surface * (1.0 - clouds[..., None]) + np.array(
-            (0.97, 0.99, 1.0), np.float32
+            (0.975, 0.990, 1.0), np.float32
         ) * clouds[..., None]
-        spec = np.clip((1.0 - cont) * (1.0 - clouds), 0.0, 1.0) * 0.55
-        return surface, emissive, spec, height * 0.7 + 0.20 * clouds
-
-    if style == "rock":
-        height = fbm(size, size, 6, rng, base=6) * 0.70 + _ridged(size, rng, 5, 9) * 0.30
-        detail = fbm(size, size, 7, rng, base=15)
-        mare = _smoothstep(0.30, 0.42, fbm(size, size, 3, rng, base=3))
-        tone = np.array((0.56, 0.57, 0.59), np.float32)
-        dark = np.array((0.235, 0.240, 0.255), np.float32)
-        surface = dark + (tone - dark) * _smoothstep(0.22, 0.80, height)[..., None]
-        surface *= 1.0 - 0.22 * mare[..., None]
-        surface *= 0.92 + 0.13 * detail[..., None]
-        floor, rim = _crater_maps(size, rng, 170)
-        surface *= 1.0 - 0.16 * floor[..., None]
-        surface += rim[..., None] * 0.07
+        spec = np.clip((1.0 - land_mask) * (1.0 - clouds), 0.0, 1.0) * 0.85
+        # nocne światła miast na odsłoniętym lądzie
+        cities = _smoothstep(0.60, 0.74, fbm(size, size, 5, rng, base=42)) * land_mask
+        cities *= (0.35 + 0.65 * (1.0 - np.abs(ynorm))) * (1.0 - polar) * (1.0 - clouds)
+        emissive = np.array((1.0, 0.74, 0.38), np.float32) * (cities * 0.65)[..., None]
         return (
             surface,
             emissive,
-            np.full((size, size), 0.08, np.float32),
-            height - 0.55 * floor + 0.34 * rim,
+            spec,
+            height * 0.55 + 0.22 * clouds + 0.25 * mountains + 0.06 * micro,
+        )
+
+    if style == "rock":
+        height = fbm(size, size, 6, rng, base=6) * 0.62 + _ridged(size, rng, 6, 9) * 0.38
+        detail = fbm(size, size, 8, rng, base=15)
+        micro = fbm(size, size, 7, rng, base=34)
+        mare = _smoothstep(0.30, 0.46, fbm(size, size, 3, rng, base=3))
+        highland = _smoothstep(0.52, 0.82, fbm(size, size, 4, rng, base=5))
+        tone = np.array((0.60, 0.61, 0.63), np.float32)
+        bright = np.array((0.78, 0.78, 0.79), np.float32)
+        dark = np.array((0.190, 0.195, 0.210), np.float32)
+        surface = dark + (tone - dark) * _smoothstep(0.20, 0.78, height)[..., None]
+        surface = surface + (bright - surface) * (0.28 * highland)[..., None]
+        surface *= 1.0 - 0.26 * mare[..., None]
+        surface *= 0.90 + 0.17 * detail[..., None]
+        surface *= 0.96 + 0.08 * micro[..., None]
+        rille = _crack_map(size, rng, 0.0045)
+        surface *= 1.0 - 0.13 * rille[..., None]
+        floor, rim, rays = _crater_maps(size, rng, 190)
+        surface *= 1.0 - 0.20 * floor[..., None]
+        surface += rim[..., None] * 0.075 + rays[..., None] * 0.045
+        return (
+            surface,
+            emissive,
+            np.full((size, size), 0.07, np.float32),
+            height - 0.58 * floor + 0.40 * rim + 0.08 * rays - 0.20 * rille,
         )
 
     if style == "rust":
-        # skalista pustynia: wzgórza, kratery i ciemne bazaltowe morza
+        # skalista pustynia: wzgórza, kratery, kaniony i ciemne bazaltowe morza
         height = fbm(size, size, 6, rng, base=6) * 0.62 + _ridged(
             size, rng, 6, 10
         ) * 0.38
-        detail = fbm(size, size, 7, rng, base=16)
+        detail = fbm(size, size, 8, rng, base=16)
+        micro = fbm(size, size, 7, rng, base=36)
         basalt = _smoothstep(0.36, 0.55, fbm(size, size, 3, rng, base=3))
         dust = _smoothstep(0.44, 0.66, fbm(size, size, 4, rng, base=5)) * (1.0 - height)
-        floor, rim = _crater_maps(size, rng, 80)
+        canyon = _crack_map(size, rng, 0.0038)
+        floor, rim, rays = _crater_maps(size, rng, 95)
         dark_rust = np.array((0.170, 0.070, 0.045), np.float32)
         ochre = np.array((0.720, 0.360, 0.170), np.float32)
         pale = np.array((0.860, 0.580, 0.340), np.float32)
         surface = dark_rust + (ochre - dark_rust) * _smoothstep(
             0.20, 0.82, height
         )[..., None]
+        # wydmy: drobne, równoległe prążki tylko na łagodnych obszarach
+        dunes = 0.5 + 0.5 * np.sin(ynorm * 120.0 + micro * 34.0)
+        flat = np.clip(1.0 - _smoothstep(0.54, 0.76, height), 0.0, 1.0)
+        surface *= (1.0 - 0.10 * dunes * flat)[..., None]
         surface *= 1.0 - 0.32 * basalt[..., None]
-        surface += pale * (0.10 * detail[..., None])
+        surface += pale * (0.12 * detail[..., None])
         surface = surface * (1.0 - 0.10 * dust[..., None]) + pale * (
             0.10 * dust[..., None]
         )
-        surface *= 1.0 - 0.20 * floor[..., None]
-        surface += rim[..., None] * 0.06
-        polar = _smoothstep(0.90, 0.97, np.abs(ynorm))
+        surface *= 1.0 - 0.24 * canyon[..., None]
+        surface *= 1.0 - 0.22 * floor[..., None]
+        surface += rim[..., None] * 0.07 + rays[..., None] * 0.04
+        polar = _smoothstep(0.90, 0.97, np.abs(ynorm) + 0.03 * (micro - 0.5))
         surface = surface * (1.0 - polar[..., None]) + np.array(
             (0.94, 0.91, 0.87), np.float32
         ) * polar[..., None]
@@ -700,40 +919,72 @@ def _planet_texture(
             surface,
             emissive,
             np.full((size, size), 0.03, np.float32),
-            height - 0.34 * floor + 0.26 * rim - 0.16 * basalt + 0.10 * dust,
+            height
+            - 0.38 * floor
+            + 0.28 * rim
+            + 0.07 * rays
+            - 0.28 * canyon
+            - 0.16 * basalt
+            + 0.10 * dust
+            + 0.03 * dunes * flat,
         )
 
     if style == "gas":
-        noise = fbm(size, size, 5, rng, base=7)
-        lat = dy + 0.030 * (noise - 0.5)
+        noise = fbm(size, size, 6, rng, base=6)
+        turb = fbm(size, size, 5, rng, base=12)
+        fine = fbm(size, size, 5, rng, base=30)
+        lat = dy + 0.045 * (noise - 0.5) + 0.014 * (turb - 0.5)
         band = (
-            0.55 * np.sin(lat * 38.0 + 1.1 * np.sin(lat * 7.0))
-            + 0.30 * np.sin(lat * 17.0 + 0.6)
-            + 0.15 * np.sin(lat * 88.0 + 2.0)
+            0.50 * np.sin(lat * 40.0 + 1.2 * np.sin(lat * 7.0))
+            + 0.28 * np.sin(lat * 18.0 + 0.6)
+            + 0.12 * np.sin(lat * 92.0 + 2.0)
+            + 0.10 * (fine - 0.5)
         )
-        mixv = np.clip(0.5 + 0.30 * band + 0.20 * (noise - 0.5), 0.0, 1.0)
-        c_deep = np.array((0.520, 0.400, 0.240), np.float32)
+        mixv = np.clip(0.5 + 0.32 * band + 0.18 * (noise - 0.5), 0.0, 1.0)
+        c_deep = np.array((0.500, 0.380, 0.225), np.float32)
         c_mid = np.array((0.820, 0.705, 0.505), np.float32)
-        c_light = np.array((0.955, 0.910, 0.780), np.float32)
+        c_light = np.array((0.960, 0.915, 0.790), np.float32)
         surface = c_deep + (c_mid - c_deep) * mixv[..., None]
         surface = surface + (c_light - surface) * _smoothstep(0.70, 1.0, mixv)[..., None]
-        # mniejsza, subtelna burza
+        height = noise + 0.25 * band
+        # wiry i owale w pasmach — planeta nie jest samymi prostymi paskami
+        for vx, vy, vr, gain in (
+            (0.30, -0.26, 0.11, 0.60),
+            (-0.34, 0.12, 0.08, 0.50),
+            (0.14, 0.30, 0.07, 0.35),
+            (-0.16, -0.06, 0.05, 0.28),
+        ):
+            ex = (dx - vx) / vr
+            ey = (dy - vy) / (vr * 0.42)
+            vd = np.sqrt(ex * ex + ey * ey)
+            vortex = np.exp(-vd * vd * 1.6) * gain
+            angle = np.arctan2(dy - vy, dx - vx)
+            stripes = 0.5 + 0.5 * np.sin(angle * 2.0 + vd * 15.0)
+            vcol = np.array((0.93, 0.86, 0.73), np.float32) * (
+                0.82 + 0.32 * stripes[..., None]
+            )
+            surface = surface * (1.0 - vortex[..., None]) + vcol * vortex[..., None]
+            height = height + 0.30 * vortex
+        # ciemniejsze, chłodne czapy biegunowe
+        polar = _smoothstep(0.82, 0.99, np.abs(ynorm))
+        surface *= 1.0 - 0.24 * polar[..., None]
+        # główna burza z kontrastowym wirem
         sx, sy = 0.26, -0.24
         ex = (dx - sx) / 0.13
         ey = (dy - sy) / 0.055
         storm_d = np.sqrt(ex * ex + ey * ey)
-        storm = np.exp(-storm_d * storm_d * 1.8) * 0.65
+        storm = np.exp(-storm_d * storm_d * 1.8) * 0.75
         angle = np.arctan2(dy - sy, dx - sx)
-        swirl = 0.5 + 0.5 * np.sin(angle * 2.0 + storm_d * 16.0)
-        storm_col = np.array((0.88, 0.62, 0.42), np.float32) * (
-            0.85 + 0.25 * swirl[..., None]
+        swirl = 0.5 + 0.5 * np.sin(angle * 2.0 + storm_d * 18.0)
+        storm_col = np.array((0.90, 0.60, 0.38), np.float32) * (
+            0.80 + 0.32 * swirl[..., None]
         )
         surface = surface * (1.0 - storm[..., None]) + storm_col * storm[..., None]
         return (
             surface,
             emissive,
-            np.full((size, size), 0.06, np.float32),
-            noise + 0.25 * band + 0.25 * storm,
+            np.full((size, size), 0.05, np.float32),
+            height + 0.25 * storm,
         )
 
     if style == "cloud":
@@ -744,14 +995,17 @@ def _planet_texture(
         swirl = 0.5 + 0.5 * np.sin((nx * 3.0 + ny * 2.0) * 10.0 + f1 * 8.0)
         drapes = np.clip((f2 - 0.35) * 1.8, 0.0, 1.0) * swirl
         lanes = np.clip(1.0 - (f1 - 0.45) * 4.0, 0.0, 1.0)
-        surface = base_col * (0.20 + 0.85 * f1[..., None]) + alt * (
-            0.55 * drapes[..., None]
+        surface = base_col * (0.34 + 1.05 * f1[..., None]) + alt * (
+            0.62 * drapes[..., None]
         )
         surface *= (0.75 + 0.35 * lanes)[..., None]
+        fine = fbm(size, size, 6, rng, base=30)
+        surface *= (0.90 + 0.16 * fine)[..., None]
         emissive = alt * _smoothstep(0.80, 0.96, f2)[..., None] * 0.55
+        emissive += alt * (_smoothstep(0.90, 0.99, fine) * 0.35)[..., None]
         # jasne jądro po jednej stronie — mgławica nie jest jednolitą kulą
         core = np.exp(-(((dx + 0.18) ** 2 + (dy + 0.12) ** 2) / 0.10))
-        emissive += np.array((0.75, 1.0, 0.95), np.float32) * core[..., None] * 0.30
+        emissive += np.array((0.75, 1.0, 0.95), np.float32) * core[..., None] * 0.42
         return surface, emissive, zero, f1 + 0.30 * f2
 
     if style == "dream":
@@ -765,31 +1019,58 @@ def _planet_texture(
         surface += np.array((0.90, 0.72, 0.98), np.float32) * (
             0.18 * _smoothstep(0.55, 0.85, f1)[..., None]
         )
+        fine = fbm(size, size, 6, rng, base=28)
+        surface *= (0.94 + 0.10 * fine)[..., None]
         sparkle = _smoothstep(0.955, 0.995, fbm(size, size, 3, rng, base=40))
+        sparkle += _smoothstep(0.93, 0.99, fine) * 0.35
         emissive = np.array((0.96, 0.92, 1.0), np.float32) * sparkle[..., None] * 0.60
-        return surface, emissive, zero, f1 + 0.15 * band
+        return surface, emissive, zero, f1 + 0.15 * band + 0.10 * fine
 
     if style == "gold":
         # metaliczny gazowy olbrzym: pasma i ciemniejsze „morza”, bez żyłek
         height = fbm(size, size, 6, rng, base=5)
         bands = 0.5 + 0.5 * np.sin(dy * 26.0 + height * 3.0 + 0.5 * np.sin(dy * 7.0))
         maria = _smoothstep(0.30, 0.48, fbm(size, size, 3, rng, base=3))
-        surface = np.array((0.82, 0.570, 0.180), np.float32) * (
-            0.58 + 0.30 * bands[..., None]
+        surface = np.array((0.86, 0.610, 0.200), np.float32) * (
+            0.70 + 0.30 * bands[..., None]
         )
-        surface += np.array((0.98, 0.82, 0.42), np.float32) * (
-            0.12 * _smoothstep(0.55, 0.80, height)[..., None]
+        surface += np.array((1.0, 0.86, 0.48), np.float32) * (
+            0.17 * _smoothstep(0.52, 0.82, height)[..., None]
         )
         surface *= 1.0 - 0.28 * maria[..., None]
-        return surface, emissive, np.full((size, size), 0.42, np.float32), height + 0.2 * bands - 0.15 * maria
+        # drobne smugi i złote refleksy w pasmach
+        fine = fbm(size, size, 6, rng, base=34)
+        surface *= (0.93 + 0.12 * fine)[..., None]
+        surface += np.array((1.0, 0.88, 0.55), np.float32) * (
+            0.08 * _smoothstep(0.70, 0.95, fine)[..., None]
+        )
+        return (
+            surface,
+            emissive,
+            np.full((size, size), 0.42, np.float32),
+            height + 0.2 * bands - 0.15 * maria + 0.15 * fine,
+        )
 
     if style == "void":
-        # ciemna planeta: ledwo widoczna powierzchnia i cienki sierp światła
-        height = fbm(size, size, 5, rng, base=4)
-        mare = _smoothstep(0.30, 0.50, fbm(size, size, 3, rng, base=3))
-        surface = np.array((0.060, 0.080, 0.115), np.float32) + height[..., None] * 0.050
-        surface *= 1.0 - 0.35 * mare[..., None]
-        return surface, emissive, np.full((size, size), 0.30, np.float32), height
+        # ciemna skorupa: prawie czarna powierzchnia i świecące szczeliny
+        height = fbm(size, size, 6, rng, base=4)
+        mare = _smoothstep(0.28, 0.52, fbm(size, size, 3, rng, base=3))
+        surface = np.array((0.016, 0.022, 0.034), np.float32) + height[..., None] * 0.030
+        surface *= 1.0 - 0.40 * mare[..., None]
+        rifts = _crack_map(size, rng, 0.0045)
+        # szeroka poświata wokół szczelin: skorupa pęka, a nie tylko się rysuje
+        halo = _soft_mask(rifts, size * 0.0075)
+        surface += np.array((0.10, 0.18, 0.30), np.float32) * (halo * 0.45)[..., None]
+        surface += np.array((0.22, 0.40, 0.62), np.float32) * (rifts * 0.30)[..., None]
+        emissive = np.array((0.24, 0.78, 0.92), np.float32) * (
+            rifts * 1.15 + halo * 0.22
+        )[..., None]
+        return (
+            surface,
+            emissive,
+            np.full((size, size), 0.05, np.float32),
+            height - 0.18 * rifts,
+        )
 
     if style == "ice":
         height = fbm(size, size, 6, rng, base=6)
@@ -812,124 +1093,223 @@ def _planet_texture(
     )
 
 
-def _add_rings(image: Image.Image, palette: dict, radius: float = 0.46) -> Image.Image:
-    """Pierścienie Saturna: gęste pasma, przerwa Cassiniego i cień planety."""
+def _add_rings(image: Image.Image, palette: dict, radius: float = 0.30) -> Image.Image:
+    """Pierścienie Saturna: otwarty kadr, pasma C/B/A, przerwy i cień planety.
+
+    Wcześniej pierścienie były cienkimi kreskami przy prawie krawędziowym
+    widoku. Teraz mają realną szerokość, różne odcienie lodu i skalę, przerwę
+    Cassiniego oraz cienki pierścień F.
+    """
     size = image.size[0]
     yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
     c = (size - 1) / 2.0
     dx = (xx - c) / (size * radius)
     dy = (yy - c) / (size * radius)
-    angle = math.radians(-16.0)
+    angle = math.radians(-19.0)
     rx = dx * math.cos(angle) - dy * math.sin(angle)
     ry = dx * math.sin(angle) + dy * math.cos(angle)
-    rr = np.sqrt(rx * rx + (ry / 0.26) ** 2)
+    # 0.38 zamiast 0.26: pierścienie widziane pod kątem, a nie jak kreska
+    rr = np.sqrt(rx * rx + (ry / 0.38) ** 2)
     dens = np.zeros_like(rr)
-    for r0, r1, alpha in (
-        (1.06, 1.22, 0.58),
-        (1.24, 1.36, 0.45),
-        (1.38, 1.44, 0.28),
-        (1.46, 1.50, 0.12),
+    tone = np.zeros((size, size, 3), np.float32)
+    for r0, r1, alpha, shade in (
+        (1.02, 1.075, 0.30, (0.50, 0.46, 0.40)),
+        (1.075, 1.205, 0.90, (0.84, 0.78, 0.64)),
+        (1.205, 1.275, 0.68, (0.70, 0.64, 0.53)),
+        (1.315, 1.455, 0.96, (0.96, 0.92, 0.82)),
+        (1.455, 1.525, 0.58, (0.79, 0.73, 0.61)),
+        (1.545, 1.575, 0.72, (0.93, 0.91, 0.86)),
     ):
-        dens += (
-            _smoothstep(r0 - 0.012, r0 + 0.012, rr)
-            * (1.0 - _smoothstep(r1 - 0.012, r1 + 0.012, rr))
-            * alpha
+        band = _smoothstep(r0 - 0.007, r0 + 0.007, rr) * (
+            1.0 - _smoothstep(r1 - 0.007, r1 + 0.007, rr)
         )
-    dens *= 0.78 + 0.22 * np.sin(rr * 120.0)
-    dens *= rr > 1.02
+        dens += band * alpha
+        tone += band[..., None] * np.array(shade, np.float32)
+    norm = np.maximum(dens, 1e-4)
+    tone = np.clip(tone / norm[..., None], 0.0, 1.0)
+    # drobne prążki lodu: pierścienie mają fakturę, nie są jednolitym plastrem
+    dens *= 0.84 + 0.12 * np.sin(rr * 150.0) + 0.05 * np.sin(rr * 470.0 + 1.7)
+    dens *= 1.0 - 0.92 * np.exp(-((rr - 1.295) ** 2) / 0.00018)  # Cassini
+    dens *= 1.0 - 0.55 * np.exp(-((rr - 1.532) ** 2) / 0.00007)  # Encke
+    dens *= rr > 1.005
+    # cień planety na pierścieniach po stronie odwrotnej do światła
+    lx, ly = -0.52, -0.46
+    ln = math.hypot(lx, ly)
+    ax, ay = -lx / ln, -ly / ln
+    along = dx * ax + dy * ay
+    # cień rzuca tylko tarcza planety — zewnętrzne pierścienie zostają jasne
+    disk = (dx * dx + dy * dy) < 1.0
+    shadow = np.clip(1.0 - 0.60 * (disk & (along > -0.10)), 0.0, 1.0)
+    dens *= shadow
     rgba = np.zeros((size, size, 4), np.float32)
-    rgba[..., :3] = np.array((0.88, 0.82, 0.68), np.float32)
-    rgba[..., 3] = np.clip(dens * 0.80, 0.0, 1.0)
+    rgba[..., :3] = np.clip(
+        tone * (0.90 + 0.18 * np.clip(dens, 0.0, 1.0))[..., None], 0.0, 1.0
+    )
+    rgba[..., 3] = np.clip(dens * 0.96, 0.0, 1.0)
     arr = Image.fromarray((rgba * 255).astype(np.uint8), "RGBA")
-    back = arr.copy()
-    front = arr.copy()
-    back_arr = np.asarray(back).copy()
-    front_arr = np.asarray(front).copy()
+    back_arr = np.asarray(arr).copy()
+    front_arr = np.asarray(arr).copy()
     back_arr[ry > 0] = 0
     front_arr[ry <= 0] = 0
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     out.alpha_composite(Image.fromarray(back_arr, "RGBA"))
     out.alpha_composite(image)
     out.alpha_composite(Image.fromarray(front_arr, "RGBA"))
-    return out
+    # miękkie krawędzie pasm: pierścienie nie mają być wycięte nożyczkami
+    return out.filter(ImageFilter.GaussianBlur(size * 0.0008))
 
 
 def _spiral_galaxy(size: int, palette: dict, rng: np.random.Generator) -> Image.Image:
-    """Galaktyka wypełniająca kadr: ramiona, pył i jasne jądro."""
+    """Galaktyka: logarytmiczne ramiona, pył, gwiazdy i jasne jądro."""
     big = size * 3
-    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    c = big / 2
-    base = tuple(int(v) for v in palette["accent"])
-    bright = tuple(int(v) for v in palette["accent2"])
     yy, xx = np.mgrid[0:big, 0:big].astype(np.float32)
-    rr = np.sqrt((xx - c) ** 2 + ((yy - c) / 0.62) ** 2) / (big * 0.48)
-    veil_alpha = (np.clip(np.exp(-(rr**2) * 1.8), 0.0, 1.0) * 135.0).astype(np.uint8)
-    veil = np.zeros((big, big, 4), np.uint8)
-    veil[..., :3] = base
-    veil[..., 3] = veil_alpha
-    img.alpha_composite(
-        Image.fromarray(veil, "RGBA").filter(ImageFilter.GaussianBlur(big * 0.02))
-    )
+    c = (big - 1) / 2.0
+    # współrzędne w promieniach dysku, lekko spłaszczone (widok pod kątem)
+    dx = (xx - c) / (big * 0.50)
+    dy = (yy - c) / (big * 0.50 * 0.66)
+    r = np.sqrt(dx * dx + dy * dy) + 1e-4
+    theta = np.arctan2(dy, dx)
+    pitch = 2.55
+    width = 0.34
+    clump = fbm(big, big, 6, rng, base=5)
+    fine = fbm(big, big, 5, rng, base=15)
+
+    # dwa logarytmiczne ramiona; szum rozbija je na obłoki zamiast gładkiej linii
+    arms = np.zeros_like(r)
+    dust_lane = np.zeros_like(r)
+    for arm in range(2):
+        phase = (theta - (pitch * np.log(r) + arm * math.pi + 0.9)) % (2.0 * math.pi)
+        dist = np.minimum(phase, 2.0 * math.pi - phase)
+        arms += np.exp(-((dist / width) ** 2))
+        # pył leży tuż za ramieniem, po wewnętrznej stronie
+        dphase = (phase - 0.55) % (2.0 * math.pi)
+        ddist = np.minimum(dphase, 2.0 * math.pi - dphase)
+        dust_lane += np.exp(-((ddist / 0.17) ** 2))
+
+    arms *= 0.35 + 1.25 * clump
+    arms *= 0.80 + 0.35 * fine
+    envelope = np.clip((r - 0.02) / 0.16, 0.0, 1.0) * np.exp(-((r / 0.80) ** 2))
+    disk = np.exp(-((r / 0.52) ** 2)) * 0.55
+    light = np.clip(arms * envelope * 1.35 + disk, 0.0, 1.8)
+
+    # ciemne pasma pyłu przecinają ramiona — dodają głębi
+    dust_lane *= np.clip((r - 0.10) / 0.18, 0.0, 1.0)
+    dust_lane *= np.clip((1.00 - r) / 0.25, 0.0, 1.0) * (0.45 + 0.8 * fine)
+    light *= 1.0 - 0.62 * np.clip(dust_lane, 0.0, 1.0)
+
+    core = np.exp(-((r / 0.085) ** 2)) * 1.7 + np.exp(-((r / 0.025) ** 2)) * 1.4
+    halo = np.exp(-((r / 0.42) ** 2)) * 0.30
+
+    accent = np.array(palette["accent"], np.float32) / 255.0
+    accent2 = np.array(palette["accent2"], np.float32) / 255.0
+    warm = np.array((1.0, 0.93, 0.80), np.float32)
+    core_mix = np.clip(core, 0.0, 1.0)
+    color = accent[None, None, :] * (light * (1.0 - core_mix))[..., None]
+    color += accent2[None, None, :] * (light * 0.45 * core_mix)[..., None]
+    color += accent2[None, None, :] * (halo * 0.55)[..., None]
+    color += warm[None, None, :] * (core * 0.85)[..., None]
+
+    alpha = np.clip(light * 0.90 + halo * 0.50 + core * 0.55, 0.0, 1.0)
+    # twarda krawędź dysku: żadnej przyciemnionej kwadratowej otoczki sprite'a
+    edge = np.clip((1.00 - r) / 0.035, 0.0, 1.0)
+    alpha *= edge
+    color *= edge[..., None]
+    rgba = np.zeros((big, big, 4), np.float32)
+    rgba[..., :3] = np.clip(color, 0.0, 1.0)
+    rgba[..., 3] = alpha
+    img = Image.fromarray((rgba * 255).astype(np.uint8), "RGBA")
     draw = ImageDraw.Draw(img)
-    for arm in range(2):
-        for i in range(2600):
-            t = i / 2600 * 3.1
-            angle = t * 3.5 + arm * math.pi
-            r = (0.035 + 0.42 * t) * big
-            jitter = float(rng.normal(0, big * 0.012))
-            x = c + math.cos(angle) * r + jitter
-            y = c + math.sin(angle) * r * 0.62 + jitter
-            alpha = int(max(120, 250 - t * 30))
-            color = base if rng.random() > 0.22 else bright
-            draw.ellipse((x - 2.6, y - 2.6, x + 2.6, y + 2.6), fill=color + (alpha,))
-    img = img.filter(ImageFilter.GaussianBlur(big * 0.0035))
-    # pasma pyłu wzdłuż ramion
-    dust = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    dd = ImageDraw.Draw(dust)
-    for arm in range(2):
-        for i in range(1200):
-            t = i / 1200 * 3.0
-            angle = t * 3.5 + arm * math.pi + 0.16
-            r = (0.08 + 0.38 * t) * big
-            x = c + math.cos(angle) * r + float(rng.normal(0, big * 0.007))
-            y = c + math.sin(angle) * r * 0.62 + float(rng.normal(0, big * 0.007))
-            dd.ellipse((x - 3.6, y - 3.6, x + 3.6, y + 3.6), fill=(12, 8, 22, 85))
-    img.alpha_composite(dust.filter(ImageFilter.GaussianBlur(big * 0.004)))
-    # jądro
-    core = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    cd = ImageDraw.Draw(core)
-    for step in range(34, 0, -1):
-        rad = big * 0.010 + step * big * 0.005
-        cd.ellipse((c - rad, c - rad, c + rad, c + rad), fill=bright + (12,))
-    img.alpha_composite(core.filter(ImageFilter.GaussianBlur(big * 0.02)))
-    # drobne gwiazdy tła
+
+    # różowe mgławice HII wzdłuż ramion i kilka jasnych gwiazd w dysku
+    for _ in range(190):
+        t = float(rng.random())
+        arm = int(rng.integers(0, 2))
+        angle = t * 3.0 + arm * math.pi + 0.9
+        rad = (0.04 + 0.40 * t) * big * 0.5
+        x = c + math.cos(angle) * rad + float(rng.normal(0, big * 0.012))
+        y = c + math.sin(angle) * rad * 0.66 + float(rng.normal(0, big * 0.012))
+        radius = big * (0.0020 + 0.0026 * float(rng.random()))
+        draw.ellipse(
+            (x - radius, y - radius, x + radius, y + radius),
+            fill=(255, 178, 210, 120),
+        )
     for _ in range(420):
+        angle = float(rng.uniform(0.0, 2.0 * math.pi))
+        rad = (float(rng.random()) ** 0.55) * big * 0.46
+        x = c + math.cos(angle) * rad
+        y = c + math.sin(angle) * rad * 0.66
+        radius = 0.9 + 1.6 * float(rng.random()) ** 3
+        draw.ellipse(
+            (x - radius, y - radius, x + radius, y + radius),
+            fill=(245, 240, 255, 150),
+        )
+    draw.ellipse((c - 2.4, c - 2.4, c + 2.4, c + 2.4), fill=(255, 252, 244, 235))
+
+    img = img.filter(ImageFilter.GaussianBlur(big * 0.0012))
+    # drobne gwiazdy tła poza dyskiem
+    for _ in range(320):
         sx = float(rng.uniform(0, big))
         sy = float(rng.uniform(0, big))
-        draw.ellipse((sx, sy, sx + 1.6, sy + 1.6), fill=(230, 235, 255, 90))
+        radius = 0.6 + 1.2 * float(rng.random()) ** 3
+        draw.ellipse(
+            (sx - radius, sy - radius, sx + radius, sy + radius),
+            fill=(232, 238, 255, 90),
+        )
     return img.resize((size, size), Image.LANCZOS)
 
 
 def _black_hole(size: int, palette: dict, rng: np.random.Generator) -> Image.Image:
+    """Czarna dziura: horyzont, pierścień fotonów, dysk z dopplerem i soczewka."""
     big = size * 3
     yy, xx = np.mgrid[0:big, 0:big].astype(np.float32)
     c = (big - 1) / 2.0
-    r = np.sqrt((xx - c) ** 2 + (yy - c) ** 2)
+    px0 = xx - c
+    py0 = yy - c
+    r = np.sqrt(px0 * px0 + py0 * py0)
     horizon = _smoothstep(big * 0.215, big * 0.200, r)
-    photon = np.exp(-((r - big * 0.235) ** 2) / (2 * (big * 0.009) ** 2))
-    disk_r = np.sqrt((xx - c) ** 2 + ((yy - c) / 0.17) ** 2)
-    disk = np.exp(-((disk_r - big * 0.38) ** 2) / (2 * (big * 0.075) ** 2)) * 0.75
-    hot = np.exp(-((disk_r - big * 0.315) ** 2) / (2 * (big * 0.038) ** 2)) * 0.55
-    glow = np.exp(-np.clip(r / (big * 0.40) - 1.0, 0.0, None) * 2.0) * 0.45
-    gold = np.array((1.0, 0.79, 0.34), np.float32)
-    white = np.array((1.0, 0.96, 0.82), np.float32)
+    photon = np.exp(-((r - big * 0.232) ** 2) / (2 * (big * 0.007) ** 2))
+
+    # dysk akrecyjny: lekko pochylony, z jaśniejszą stroną "do nas"
+    ca, sa = math.cos(math.radians(-9.0)), math.sin(math.radians(-9.0))
+    px = px0 * ca - py0 * sa
+    py = px0 * sa + py0 * ca
+    disk_r = np.sqrt(px * px + (py / 0.17) ** 2)
+    theta = np.arctan2(py, px)
+    turb = 0.78 + 0.16 * np.sin(theta * 11.0 + disk_r / (big * 0.018))
+    turb += 0.10 * np.sin(theta * 23.0 - disk_r / (big * 0.010))
+    beam = 0.70 + 0.35 * np.clip(-px / (disk_r + 1.0), -1.0, 1.0)
+    disk = (
+        np.exp(-((disk_r - big * 0.375) ** 2) / (2 * (big * 0.070) ** 2))
+        * 0.85
+        * np.clip(turb, 0.4, 1.15)
+        * beam
+    )
+    hot = (
+        np.exp(-((disk_r - big * 0.305) ** 2) / (2 * (big * 0.035) ** 2))
+        * 0.65
+        * beam
+    )
+    # soczewkowanie grawitacyjne: jasny łuk nad i pod horyzontem
+    arc = np.exp(-((r - big * 0.288) ** 2) / (2 * (big * 0.013) ** 2))
+    arc *= np.clip((np.abs(py0) - big * 0.055) / (big * 0.045), 0.0, 1.0)
+    arc *= 0.55 + 0.45 * np.cos(np.arctan2(py0, px0))
+
+    glow = np.exp(-((r / (big * 0.38)) ** 2)) * 0.30
+    glow *= np.clip((big * 0.50 - r) / (big * 0.09), 0.0, 1.0)
+
+    gold = np.array((1.0, 0.72, 0.30), np.float32)
+    white = np.array((1.0, 0.96, 0.84), np.float32)
+    blue = np.array((0.72, 0.86, 1.0), np.float32)
     rgba = np.zeros((big, big, 4), np.float32)
-    color = gold * (disk + glow)[..., None] + white * (hot + photon)[..., None]
+    color = gold * (disk + glow * 0.9)[..., None] + white * (hot + photon)[..., None]
+    color += blue * (arc * 0.55)[..., None]
     color *= 1.0 - horizon[..., None]
     rgba[..., :3] = np.clip(color, 0, 1)
-    rgba[..., 3] = np.clip(disk + glow + hot + photon + horizon * 0.995, 0, 1)
+    rgba[..., 3] = np.clip(
+        disk + hot + photon + arc * 0.55 + glow + horizon * 0.995, 0, 1
+    )
     img = Image.fromarray((rgba * 255).astype(np.uint8), "RGBA")
-    img = img.filter(ImageFilter.GaussianBlur(big * 0.0025))
+    img = img.filter(ImageFilter.GaussianBlur(big * 0.0018))
     return img.resize((size, size), Image.LANCZOS)
 
 
@@ -947,6 +1327,8 @@ def _quasar(size: int, palette: dict, rng: np.random.Generator) -> Image.Image:
     disk = np.exp(-((disk_r - 0.52) ** 2) / 0.010) * 0.90
     host = np.exp(-((r / 0.80) ** 2)) * 0.35
     halo = np.exp(-r * 1.8) * 0.35 + host
+    # otoczka nie może sięgać rogów sprite'a (kwadratowa poświata)
+    halo *= np.clip((1.02 - r) / 0.22, 0.0, 1.0)
     blue = np.array((0.62, 0.80, 1.0), np.float32)
     white = np.array((0.97, 0.99, 1.0), np.float32)
     rgba = np.zeros((big, big, 4), np.float32)
@@ -958,8 +1340,302 @@ def _quasar(size: int, palette: dict, rng: np.random.Generator) -> Image.Image:
     return img.resize((size, size), Image.LANCZOS)
 
 
+# ------------------------------------------------ rzeczywiste planety ---
+
+TEXTURE_DIR = ROOT / "tools" / "textures"
+
+# Mapy equirectangular (NASA/Blue Marble, CCS BY 4.0 — patrz tools/textures).
+# lon = długość geograficzna w środku tarczy, tilt = przechylenie osi na ekranie.
+REAL_PLANETS: dict[str, dict] = {
+    "earth": {
+        "map": "2k_earth_daymap.jpg",
+        "clouds": "2k_earth_clouds.jpg",
+        "night": "2k_earth_nightmap.jpg",
+        "specular": "2k_earth_specular_map.tif",
+        "lon": 4.0, "tilt": -22.0, "radius": 0.455,
+        "atmosphere": (0.24, 0.48, 0.98), "atmo_gain": 0.55, "halo_gain": 0.30,
+        "light_power": 1.02,
+    },
+    "mars": {
+        "map": "2k_mars.jpg",
+        "lon": -62.0, "tilt": -13.0, "radius": 0.455,
+        "atmosphere": (0.62, 0.72, 0.92), "atmo_gain": 0.11, "halo_gain": 0.045,
+        "light_power": 1.18,
+    },
+    "moon": {
+        "map": "2k_moon.jpg",
+        "lon": 6.0, "tilt": 5.0, "radius": 0.455,
+        "atmosphere": None, "atmo_gain": 0.0, "halo_gain": 0.0,
+        "light_power": 1.12,
+    },
+    "saturn": {
+        "map": "2k_saturn.jpg",
+        "lon": 0.0, "tilt": -19.0, "radius": 0.205,
+        "atmosphere": (0.95, 0.89, 0.72), "atmo_gain": 0.07, "halo_gain": 0.06,
+        "light_power": 0.95, "rings": True,
+    },
+}
+
+_TEXTURES: dict[str, np.ndarray] = {}
+
+
+def _texture(name: str) -> np.ndarray | None:
+    """Mapa equirectangular wczytana raz; zwraca sRGB float 0..1 (H, W, 3)."""
+    tex = _TEXTURES.get(name)
+    if tex is None:
+        path = TEXTURE_DIR / name
+        if not path.is_file():
+            return None
+        tex = np.asarray(Image.open(path).convert("RGB"), dtype=np.float32) / 255.0
+        _TEXTURES[name] = tex
+    return tex
+
+
+def _srgb_to_linear(color: np.ndarray) -> np.ndarray:
+    return np.where(
+        color <= 0.04045, color / 12.92, ((color + 0.055) / 1.055) ** 2.4
+    )
+
+
+def _linear_to_srgb(color: np.ndarray) -> np.ndarray:
+    color = np.clip(color, 0.0, 1.0)
+    return np.where(
+        color <= 0.0031308, color * 12.92, 1.055 * color ** (1.0 / 2.4) - 0.055
+    )
+
+
+def _luminance(rgb: np.ndarray) -> np.ndarray:
+    return rgb[..., 0] * 0.2126 + rgb[..., 1] * 0.7152 + rgb[..., 2] * 0.0722
+
+
+def _sample_map(tex: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Bilinearne próbkowanie mapy equirectangular z zawijaniem długości."""
+    height, width = tex.shape[:2]
+    x = np.mod(u, 1.0) * width - 0.5
+    y = np.clip(v, 0.0, 1.0) * (height - 1)
+    x0 = np.floor(x).astype(np.int32)
+    y0 = np.clip(np.floor(y).astype(np.int32), 0, height - 1)
+    x1 = (x0 + 1) % width
+    y1 = np.minimum(y0 + 1, height - 1)
+    fx = (x - x0)[..., None]
+    fy = (y - np.floor(y))[..., None]
+    x0 %= width
+    top = tex[y0, x0] * (1.0 - fx) + tex[y0, x1] * fx
+    bottom = tex[y1, x0] * (1.0 - fx) + tex[y1, x1] * fx
+    return top * (1.0 - fy) + bottom * fy
+
+
+def _sphere_coords(
+    size: int, radius: float, lon_deg: float, tilt_deg: float
+) -> tuple[np.ndarray, ...]:
+    """Pola kuli: pozycja na ekranie, normalna i współrzędne mapy (u, v)."""
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    center = (size - 1) / 2.0
+    pixel_radius = size * radius
+    dx = (xx - center) / pixel_radius
+    dy = (yy - center) / pixel_radius
+    dist = np.sqrt(dx * dx + dy * dy)
+    inside = np.clip((1.0 - dist) * pixel_radius / 1.4, 0.0, 1.0)
+    nz = np.sqrt(np.clip(1.0 - dist * dist, 0.0, 1.0))
+    # obrót kuli wokół osi pionowej: wybór widocznej długości geograficznej
+    lon = math.radians(lon_deg)
+    ax = dx * math.cos(lon) + nz * math.sin(lon)
+    az = -dx * math.sin(lon) + nz * math.cos(lon)
+    # przechylenie osi (roll): planety nie stoją idealnie prosto
+    tilt = math.radians(tilt_deg)
+    bx = ax * math.cos(tilt) - dy * math.sin(tilt)
+    by = ax * math.sin(tilt) + dy * math.cos(tilt)
+    lat = np.arcsin(np.clip(-by, -1.0, 1.0))
+    lonp = np.arctan2(bx, az)
+    u = lonp / (2.0 * math.pi) + 0.5
+    v = 0.5 - lat / math.pi
+    return dx, dy, nz, dist, inside, u, v
+
+
+def _sharpen_rgba(image: Image.Image, percent: int) -> Image.Image:
+    """Wyostrza tylko wnętrze tarczy — bez jasnej obwódki na krawędzi alfy."""
+    alpha = image.getchannel("A")
+    base = image.convert("RGB")
+    sharp = base.filter(
+        ImageFilter.UnsharpMask(radius=1.0, percent=percent, threshold=2)
+    )
+    cover = np.asarray(alpha, dtype=np.float32) / 255.0
+    weight = np.clip((cover - 0.25) / 0.50, 0.0, 1.0)[..., None]
+    merged = (
+        np.asarray(base, dtype=np.float32) * (1.0 - weight)
+        + np.asarray(sharp, dtype=np.float32) * weight
+    )
+    out = Image.fromarray(merged.astype(np.uint8), "RGB").convert("RGBA")
+    out.putalpha(alpha)
+    return out
+
+
+def _ring_profile() -> np.ndarray | None:
+    """Profil pierścieni Saturna: kolor i krycie w zależności od promienia."""
+    path = TEXTURE_DIR / "2k_saturn_ring_alpha.png"
+    if not path.is_file():
+        return None
+    rgba = np.asarray(Image.open(path).convert("RGBA"), dtype=np.float32) / 255.0
+    return rgba.mean(axis=0)
+
+
+def _add_textured_rings(image: Image.Image, planet_radius: float) -> Image.Image:
+    """Pierścienie z profilu tekstury: pasma, przerwy, cień planety i kolejność."""
+    profile = _ring_profile()
+    if profile is None:
+        return _add_rings(image, {}, planet_radius)
+    size = image.size[0]
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    center = (size - 1) / 2.0
+    dx = (xx - center) / (size * planet_radius)
+    dy = (yy - center) / (size * planet_radius)
+    angle = math.radians(-19.0)
+    rx = dx * math.cos(angle) - dy * math.sin(angle)
+    ry = dx * math.sin(angle) + dy * math.cos(angle)
+    rr = np.sqrt(rx * rx + (ry / 0.36) ** 2)
+    t = np.clip((rr - 1.22) / (2.32 - 1.22), 0.0, 1.0)
+    tex_x = t * (profile.shape[0] - 1)
+    x0 = np.floor(tex_x).astype(np.int32)
+    x1 = np.minimum(x0 + 1, profile.shape[0] - 1)
+    fx = (tex_x - x0)[..., None]
+    sample = profile[x0] * (1.0 - fx) + profile[x1] * fx
+    # miękkie krawędzie: żadnych wyciętych nożyczkami pasm
+    band = _smoothstep(1.20, 1.25, rr) * (1.0 - _smoothstep(2.29, 2.34, rr))
+    alpha = sample[..., 3] * band
+    color = sample[..., :3] * 1.75
+    # delikatne zróżnicowanie blasku wzdłuż pierścieni (nie jednolita wstęga)
+    color *= (0.92 + 0.08 * np.sin(np.arctan2(ry, rx) * 5.0 + rr * 2.0))[..., None]
+    # cień planety pada tylko na dalszą połowę pierścieni (za planetą)
+    lx, ly = -0.58, -0.42
+    ln = math.hypot(lx, ly)
+    ax, ay = -lx / ln, -ly / ln
+    along = dx * ax + dy * ay
+    across = np.abs(dx * ay - dy * ax)
+    shadow = 1.0 - 0.60 * (
+        _smoothstep(-0.02, 0.20, along)
+        * (1.0 - _smoothstep(0.78, 1.00, across))
+    )
+    color *= shadow[..., None]
+    rgba = np.zeros((size, size, 4), np.float32)
+    rgba[..., :3] = np.where(
+        alpha[..., None] > 0.004, np.clip(color, 0.0, 1.0), 0.0
+    )
+    rgba[..., 3] = np.clip(alpha * 0.97, 0.0, 1.0)
+    arr = Image.fromarray((rgba * 255.0).astype(np.uint8), "RGBA")
+    back = np.asarray(arr).copy()
+    front = np.asarray(arr).copy()
+    back[ry > 0] = 0
+    front[ry <= 0] = 0
+    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    out.alpha_composite(Image.fromarray(back, "RGBA"))
+    out.alpha_composite(image)
+    out.alpha_composite(Image.fromarray(front, "RGBA"))
+    return out.filter(ImageFilter.GaussianBlur(size * 0.0006))
+
+
+def _build_real_planet(world: str, spec: dict) -> Image.Image | None:
+    """Planeta z prawdziwej mapy: sfera, światło liniowe, chmury i atmosfera."""
+    tex = _texture(spec["map"])
+    if tex is None:
+        return None
+    size = PLANET_SIZE * PLANET_SUPERSAMPLE
+    radius = spec.get("radius", 0.455)
+    dx, dy, nz, dist, inside, u, v = _sphere_coords(
+        size, radius, spec["lon"], spec["tilt"]
+    )
+    albedo = _srgb_to_linear(_sample_map(tex, u, v))
+
+    light = np.array((-0.58, -0.42, 0.70), np.float32)
+    light /= np.linalg.norm(light)
+    dot = dx * light[0] + dy * light[1] + nz * light[2]
+    lambert = np.clip((dot + 0.035) / 1.035, 0.0, 1.0)
+    shade = 0.006 + 1.05 * lambert ** spec.get("light_power", 1.05)
+    surface = albedo * shade[..., None]
+
+    # chmury: rzucają cień na powierzchnię i są oświetlone tym samym słońcem
+    clouds_name = spec.get("clouds")
+    if clouds_name:
+        cloud_tex = _texture(clouds_name)
+        if cloud_tex is not None:
+            cloud_rgb = _sample_map(cloud_tex, u + 0.004, v)
+            cloud_a = np.clip(_luminance(cloud_rgb) * 1.55 - 0.06, 0.0, 1.0) ** 0.85
+            shadow_a = np.clip(
+                _luminance(_sample_map(cloud_tex, u + 0.020, v + 0.004)) * 1.4, 0.0, 1.0
+            )
+            surface *= 1.0 - 0.32 * shadow_a[..., None]
+            cloud_lit = 0.05 + 0.95 * lambert ** 0.85
+            cloud_col = np.array((0.94, 0.96, 1.0), np.float32) * cloud_lit[..., None]
+            a = (cloud_a * 0.94 * inside)[..., None]
+            surface = surface * (1.0 - a) + cloud_col * a
+
+    # nocne światła miast po ciemnej stronie
+    night_name = spec.get("night")
+    if night_name:
+        night_tex = _texture(night_name)
+        if night_tex is not None:
+            lights = _srgb_to_linear(_sample_map(night_tex, u, v))
+            visible = np.clip(1.0 - lambert / 0.18, 0.0, 1.0) ** 1.4
+            surface += lights * (visible * 1.8)[..., None]
+
+    # odbicie słońca na oceanach; ląd pozostaje matowy
+    spec_name = spec.get("specular")
+    if spec_name:
+        spec_tex = _texture(spec_name)
+        if spec_tex is not None:
+            mask = np.clip(_luminance(_sample_map(spec_tex, u, v)) * 1.25, 0.0, 1.0)
+            half = light + np.array((0.0, 0.0, 1.0), np.float32)
+            half /= np.linalg.norm(half)
+            ndoth = np.clip(dx * half[0] + dy * half[1] + nz * half[2], 0.0, 1.0)
+            gloss = mask * (ndoth ** 200) * 0.55 * lambert
+            surface += np.array((1.0, 0.97, 0.92), np.float32) * gloss[..., None]
+
+    # kolor istnieje tylko na tarczy — poza nią liczy się wyłącznie poświata
+    surface *= inside[..., None]
+    color = _linear_to_srgb(surface)
+
+    atmo = spec.get("atmosphere")
+    halo = None
+    if atmo:
+        atmo_col = np.array(atmo, np.float32)
+        rim = np.exp(-(((1.0 - dist) / 0.045) ** 2)) * inside
+        haze = np.exp(-(((1.0 - dist) / 0.140) ** 2)) * inside
+        color = color + atmo_col * (
+            (rim * 0.45 + haze * 0.55) * (0.10 + 0.90 * lambert) * spec.get("atmo_gain", 0.5)
+        )[..., None]
+        halo = np.exp(-np.clip(dist - 1.0, 0.0, None) * 11.0) * (dist > 0.982)
+        # poświata musi wygasnąć przed krawędzią obrazka (bez kwadratowej obwódki)
+        halo *= 1.0 - _smoothstep(1.0, 1.085, dist)
+        # jaśniejsza po stronie słońca — tak wygląda prawdziwa atmosfera
+        halo_light = 0.30 + 0.70 * lambert
+        color = color + atmo_col * (
+            halo * spec.get("halo_gain", 0.2) * halo_light
+        )[..., None]
+
+    halo_alpha = 0.0
+    if halo is not None:
+        halo_alpha = halo * spec.get("halo_gain", 0.0) * (0.30 + 0.70 * lambert)
+    alpha = np.clip(inside + halo_alpha, 0.0, 1.0)
+    # bez koloru w pikselach całkowicie przezroczystych — koniec kolorowych frędzli
+    color = np.where(alpha[..., None] > 0.004, color, 0.0)
+    rgba = np.zeros((size, size, 4), np.float32)
+    rgba[..., :3] = np.clip(color, 0.0, 1.0)
+    rgba[..., 3] = alpha
+    image = Image.fromarray((rgba * 255.0).astype(np.uint8), "RGBA")
+    if spec.get("rings"):
+        image = _add_textured_rings(image, radius)
+    # BOX (średnia z supersamplingu) zamiast Lanczosa — bez jasnej obwódki
+    # powstającej z ujemnych płatków filtra na krawędzi alfy.
+    image = image.resize((PLANET_SIZE, PLANET_SIZE), Image.BOX)
+    return _sharpen_rgba(image, 115)
+
+
 def build_planet(world: str, palette: dict) -> Image.Image:
     """Tekstura, normal-mapping, terminator i atmosfera planety."""
+    real = REAL_PLANETS.get(world)
+    if real is not None:
+        built = _build_real_planet(world, real)
+        if built is not None:
+            return built
     style = SCENES.get(world, {}).get("style", "rock")
     size = PLANET_SIZE * PLANET_SUPERSAMPLE
     rng = np.random.default_rng(abs(hash(world + "planet")) % 2**32)
@@ -988,19 +1664,22 @@ def build_planet(world: str, palette: dict) -> Image.Image:
     ny_s = dy - grad_y * 10.0
     nz_s = np.maximum(nz, 0.06)
     inv = 1.0 / np.sqrt(nx_s * nx_s + ny_s * ny_s + nz_s * nz_s)
-    lambert = np.clip(
-        (nx_s * lx + ny_s * ly + nz_s * lz) * inv, 0.0, 1.0
-    )
-    power = 1.65 if style == "rust" else 1.35
-    shade = 0.018 + 1.04 * lambert**power
+    dot = (nx_s * lx + ny_s * ly + nz_s * lz) * inv
+    # miękkie, „zawijane” światło: terminator nie jest ostrą linią
+    lambert = np.clip((dot + 0.06) / 1.06, 0.0, 1.0)
+    power = 1.55 if style == "rust" else 1.30
+    shade = 0.020 + 1.02 * lambert**power
     color = texture * shade[..., None]
-    color += texture * 0.018
+    color += texture * 0.020
     night = np.clip(1.0 - lambert * 2.4, 0.0, 1.0)
     color += emissive * (0.30 + 0.70 * night)[..., None]
+    # rozproszenie światła w atmosferze: ciepły pas zmierzchu przy terminatorze
+    dusk = np.exp(-(((lambert - 0.05) / 0.07) ** 2)) * inside
+    color += np.array(palette["accent"], np.float32) / 255.0 * (0.06 * dusk)[..., None]
     if style == "void":
-        # sierp światła na krawędzi — planeta nie jest czarną plamą
-        crescent = _smoothstep(0.42, 0.96, lambert)
-        color += np.array((0.20, 0.27, 0.38), np.float32) * crescent[..., None]
+        # tylko cienki sierp na krawędzi — skorupa ma zostać ciemna
+        crescent = _smoothstep(0.62, 0.98, lambert)
+        color += np.array((0.16, 0.22, 0.34), np.float32) * (0.45 * crescent)[..., None]
 
     # połysk (ocean, lód, metal)
     view = np.array((0.0, 0.0, 1.0), np.float32)
@@ -1009,9 +1688,13 @@ def build_planet(world: str, palette: dict) -> Image.Image:
     half = light + view
     half /= np.linalg.norm(half)
     ndoth = np.clip(nx_s * half[0] + ny_s * half[1] + nz_s * half[2], 0.0, 1.0) * inv
-    specular = ndoth**42 * spec_mask * inside * 0.75
-    color += np.array((1.0, 0.99, 0.96), np.float32) * specular[..., None]
+    # przy krawędzi normalna jest prawie prostopadła do widza — bez błysku na obwódce
+    specular = (ndoth**52 + 0.22 * ndoth**10) * spec_mask * inside
+    specular *= np.clip(nz, 0.0, 1.0)
+    color += np.array((1.0, 0.99, 0.96), np.float32) * (specular * 0.85)[..., None]
 
+    # kolor tylko na tarczy — poza nią zostaje sama poświata atmosfery
+    color *= inside[..., None]
     atmosphere = np.array(palette["accent"], np.float32) / 255.0
     if style == "rock":
         atmosphere = np.array((0.72, 0.76, 0.84), np.float32)
@@ -1030,29 +1713,42 @@ def build_planet(world: str, palette: dict) -> Image.Image:
     rim_gain = 0.16
     if style == "void":
         rim_gain = 0.30
+    elif style == "ocean":
+        rim_gain = 0.24
     elif style in ("cloud", "dream", "gas", "gold"):
         rim_gain = 0.08
     elif style in ("rock", "rust"):
         rim_gain = 0.10
-    limb = np.exp(-(((1.0 - dist) / 0.055) ** 2)) * inside
-    color += atmosphere * limb[..., None] * (rim_gain * (0.10 + 0.90 * lambert))[..., None]
+    limb = np.exp(-(((1.0 - dist) / 0.085) ** 2)) * inside
+    color += atmosphere * limb[..., None] * (
+        rim_gain * (0.02 + 0.98 * lambert) ** 1.2
+    )[..., None]
 
     halo_power = 0.10 if style == "void" else (0.18 if style == "rock" else 0.28)
     halo = (
-        np.exp(-np.clip(dist - 1.0, 0.0, None) * 11.0)
+        np.exp(-np.clip(dist - 1.0, 0.0, None) * 16.0)
         * (dist > 0.99)
         * halo_power
     )
+    halo *= 1.0 - _smoothstep(1.0, 1.10, dist)
+    # poświata też jest oświetlona: na nocnej krawędzi nie ma jasnej obwódki
+    halo *= 0.12 + 0.88 * lambert
+    # tylko POZA tarczą — inaczej halo rysuje jasną obwódkę na powierzchni
+    halo *= 1.0 - inside
     color += atmosphere * halo[..., None]
 
     color = np.clip(np.clip(color, 0.0, 1.0) ** 0.96 * 1.04, 0.0, 1.0)
+    alpha = np.clip(inside + halo, 0.0, 1.0)
+    color = np.where(alpha[..., None] > 0.004, color, 0.0)
     rgba = np.zeros((size, size, 4), np.float32)
     rgba[..., :3] = color
-    rgba[..., 3] = np.clip(inside + halo, 0, 1)
+    rgba[..., 3] = alpha
     image = Image.fromarray((rgba * 255).astype(np.uint8), "RGBA")
     if world == "saturn":
-        image = _add_rings(image, palette, 0.32)
-    return image.resize((PLANET_SIZE, PLANET_SIZE), Image.LANCZOS)
+        image = _add_rings(image, palette, 0.30)
+    image = image.resize((PLANET_SIZE, PLANET_SIZE), Image.BOX)
+    # lekkie wyostrzenie po zmniejszeniu: detale nie rozmywają się na miniaturze
+    return _sharpen_rgba(image, 140)
 
 
 def write_planets(only: list[str] | None = None) -> None:

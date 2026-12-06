@@ -19,7 +19,7 @@ Co jest w grze:
   * gra startuje na pelnym ekranie (F11 albo Esc przelacza tryb okienkowy)
   * grafiki (logo, tla swiatow, tapeta) leza w katalogu assets (Tk czyta PNG sam)
   * tlo zmienia sie razem ze swiatem: assets/bg_<swiat>.png (earth, moon, mars, ...)
-  * dzwieki i muzyka w tle generowane lokalnie do assets/audio (winsound, bez dodatkow)
+  * dzwieki i muzyka w tle generowane lokalnie do assets/audio (MCI/winsound)
   * auto-aktualizacja: gra czyta version.json i sama pobiera oraz podmienia .exe
     (nowe wydanie buduje release.py, adres wpisujesz w Ustawieniach)
   * konto (opcjonalne): nazwa + hasło, ten sam zapis na kazdym urzadzeniu
@@ -42,6 +42,7 @@ import io
 import json
 import math
 import os
+import queue
 import random
 import shutil
 import subprocess
@@ -203,8 +204,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.7.1"
-BUILD_DATE = "2026-12-05"
+GAME_VERSION = "2.8.0"
+BUILD_DATE = "2026-12-06"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -292,12 +293,87 @@ MUSIC_PROFILES: dict[str, tuple[float, float, str, float]] = {
     "aurum": (126.0, 69.3, "tri", 1.1),
 }
 SFX_VERSION = 6
+SFX_VOICES = 6  # ile kliknięć może brzmieć naraz (osobne głosy waveOut)
 _WINMM = None
 if sys.platform == "win32":
     try:
         _WINMM = ctypes.windll.winmm
     except (AttributeError, OSError):  # pragma: no cover
         _WINMM = None
+
+# Efekty grają przez waveOut, a nie MCI: MCI muzyki blokował `play` efektów
+# na 150-400 ms (współdzielone urządzenie), przez co kliki wychodziły nierówno.
+# waveOut pisze gotowy bufor z pamięci i wraca od razu.
+_WAVE_MAPPER = 0xFFFFFFFF
+_WHDR_DONE = 0x00000001
+
+
+class _WaveFormat(ctypes.Structure):
+    """WAVEFORMATEX — format bufora dla waveOut."""
+
+    _fields_ = [
+        ("wFormatTag", ctypes.c_ushort),
+        ("nChannels", ctypes.c_ushort),
+        ("nSamplesPerSec", ctypes.c_uint32),
+        ("nAvgBytesPerSec", ctypes.c_uint32),
+        ("nBlockAlign", ctypes.c_ushort),
+        ("wBitsPerSample", ctypes.c_ushort),
+        ("cbSize", ctypes.c_ushort),
+    ]
+
+
+class _WaveHdr(ctypes.Structure):
+    """WAVEHDR — nagłówek jednego bufora waveOut."""
+
+    _fields_ = [
+        ("lpData", ctypes.POINTER(ctypes.c_char)),
+        ("dwBufferLength", ctypes.c_uint32),
+        ("dwBytesRecorded", ctypes.c_uint32),
+        ("dwUser", ctypes.c_void_p),
+        ("dwFlags", ctypes.c_uint32),
+        ("dwLoops", ctypes.c_uint32),
+        ("lpNext", ctypes.c_void_p),
+        ("reserved", ctypes.c_void_p),
+    ]
+
+
+class _SfxVoice:
+    """Jeden głos efektu: uchwyt waveOut z buforem trzymanym w pamięci."""
+
+    __slots__ = ("handle", "header", "buffer")
+
+    def __init__(
+        self, handle: ctypes.c_void_p, header: _WaveHdr, buffer: ctypes.Array[ctypes.c_char]
+    ) -> None:
+        self.handle = handle
+        self.header = header
+        self.buffer = buffer
+
+
+if _WINMM is not None:
+    _WINMM.waveOutOpen.argtypes = [
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_uint,
+        ctypes.POINTER(_WaveFormat),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+    ]
+    _WINMM.waveOutOpen.restype = ctypes.c_uint
+    _WINMM.waveOutPrepareHeader.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_WaveHdr), ctypes.c_uint
+    ]
+    _WINMM.waveOutPrepareHeader.restype = ctypes.c_uint
+    _WINMM.waveOutWrite.argtypes = [ctypes.c_void_p, ctypes.POINTER(_WaveHdr), ctypes.c_uint]
+    _WINMM.waveOutWrite.restype = ctypes.c_uint
+    _WINMM.waveOutReset.argtypes = [ctypes.c_void_p]
+    _WINMM.waveOutReset.restype = ctypes.c_uint
+    _WINMM.waveOutUnprepareHeader.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_WaveHdr), ctypes.c_uint
+    ]
+    _WINMM.waveOutUnprepareHeader.restype = ctypes.c_uint
+    _WINMM.waveOutClose.argtypes = [ctypes.c_void_p]
+    _WINMM.waveOutClose.restype = ctypes.c_uint
 
 
 def _osc(shape: str, phase: float) -> float:
@@ -565,10 +641,21 @@ class Audio:
         self._track_frames = None
         self._track_params = None
         self._rendered_level = 100
-        self._last_play: dict[str, float] = {}
+        self._resume_ms = 0
+        # efekty grają w swoim wątku, na puli głosów waveOut — UI nigdy nie czeka
+        # na odtwarzacz ani na zwolnienie poprzedniego dźwięku
+        self._sfx_queue: queue.Queue[object] = queue.Queue(maxsize=24)
+        self._sfx_worker: threading.Thread | None = None
+        self._sfx_pools: dict[str, list[_SfxVoice]] = {}
+        self._sfx_next: dict[str, int] = {}
+        self._sfx_pool_lock = threading.Lock()
+        self._sfx_paused = False
         self._preview_files: list[Path] = []
         self._preview_threads: set[threading.Thread] = set()
         self._preview_lock = threading.Lock()
+        # waveOut i MCI otwierają to samo urządzenie: równoczesne `open`
+        # z dwóch wątków zakleszczało start gry, więc otwieramy je po kolei
+        self._device_lock = threading.RLock()
         self._lock = threading.Lock()
         self._prepare_files()
         self.sync()
@@ -675,9 +762,12 @@ class Audio:
         if self._closed:
             return
         previous = self._world
+        # nowy świat gra od początku - zapisana pozycja dotyczy starego utworu
+        self._resume_ms = 0
         self._stop_music()
         if self._mci_ok:
-            self._mci(f"close {self._alias}")
+            with self._device_lock:
+                self._mci(f"close {self._alias}")
             self._mci_ok = False
             self._music_open = False
         self.music_path = None
@@ -714,6 +804,7 @@ class Audio:
         winsound nie zna pojęcia głośności, więc jedyny sposób to zapisać próbki
         ciszej - dlatego zmiana suwaka efektów przepisuje pliki .wav.
         """
+        self._sfx_paused = True
         version_file = AUDIO_DIR / "sfx.version"
         level_file = AUDIO_DIR / "sfx.level"
         while not self._closed:
@@ -731,6 +822,10 @@ class Audio:
             if not self._raw_sfx:
                 # generowanie tonów to najdroższa część — raz na proces
                 self._raw_sfx = _build_sfx()
+
+            if rebuild:
+                # Windows nie podmieni pliku trzymanego przez MCI
+                self._close_sfx_pools()
 
             for name, samples in self._raw_sfx.items():
                 path = AUDIO_DIR / f"{name}.wav"
@@ -755,6 +850,9 @@ class Audio:
                 except OSError:
                     pass
             if level == self._sfx_level:
+                self._sfx_paused = False
+                # otwórz głosy zawczasu: pierwszy klik nie może czekać ~100 ms
+                self._queue_warm()
                 break
 
     def set_sfx_level(self, level: int) -> None:
@@ -765,6 +863,8 @@ class Audio:
         self._sfx_level = level
         if self._closed:
             return
+        # wątek zapisu sam zwolni uchwyty MCI przed podmianą plików
+        self._sfx_paused = True
         # przepisywanie dziesięciu plików WAV trwa — robimy je w tle
         if self._sfx_job is None or not self._sfx_job.is_alive():
             self._sfx_job = threading.Thread(target=self._write_sfx, daemon=True)
@@ -786,27 +886,41 @@ class Audio:
         if self.settings.get("music"):
             self._start_music()
         else:
+            # wyłączona muzyka nie ma czego wznawiać
+            self._resume_ms = 0
             self._stop_music()
+
+    def _take_resume_ms(self) -> int:
+        """Pozycja zapisana przy zmianie głośności; po niej wznawiamy utwór."""
+        offset = max(0, self._resume_ms)
+        self._resume_ms = 0
+        if self._music_seconds > 0.5 and offset >= int(self._music_seconds * 1000) - 400:
+            # utwór i tak dobiegł końca - start od początku jest naturalny
+            return 0
+        return offset
 
     def _start_music(self) -> None:
         if self._closed or self._music_open or self.music_path is None:
             return
         self._ensure_volume_file()
+        start_ms = self._take_resume_ms()
         if self._mci_ok:
-            # alias jest już otwarty (np. po pauzie) - wystarczy zagrać od początku
+            # alias jest już otwarty (np. po pauzie) - gramy dalej od zapisanej pozycji
             self._apply_volume()
-            self._mci(f"play {self._alias} from 0")
+            self._mci(f"play {self._alias} from {start_ms}")
             self._music_open = True
-            self._schedule_loop()
+            self._schedule_loop(start_ms)
             return
         source = self.music_mp3 or self.music_path
         kind = "mpegvideo" if self.music_mp3 is not None else "waveaudio"
         if _WINMM is not None:
-            if self._mci(f'open "{source}" type {kind} alias {self._alias}') == 0:
+            with self._device_lock:
+                opened = self._mci(f'open "{source}" type {kind} alias {self._alias}') == 0
+            if opened:
                 self._mci_ok = True
                 self._music_open = True
                 self._apply_volume()
-                self._mci(f"play {self._alias}")
+                self._mci(f"play {self._alias} from {start_ms}")
                 if self.music_mp3 is not None:
                     try:
                         millis = int(self._mci_get(f"status {self._alias} length"))
@@ -814,7 +928,7 @@ class Audio:
                             self._music_seconds = millis / 1000.0
                     except ValueError:
                         pass
-                self._schedule_loop()
+                self._schedule_loop(start_ms)
                 return
         if winsound is None:
             return
@@ -851,9 +965,20 @@ class Audio:
         # Głośność niesie plik WAV, więc trzeba go przepisać. Alias MCI trzyma
         # plik otwarty (na Windows nie da się go wtedy podmienić), więc zamykamy
         # odtwarzacz, a nowy plik zapisujemy w wątku i wznawiamy z pętli Tk.
+        # Pozycję zapamiętujemy przed zatrzymaniem: zmiana głośności nie może
+        # cofać utworu do początku.
+        if self._mci_ok and self._music_open:
+            position = self._mci_get(f"status {self._alias} position")
+            try:
+                self._resume_ms = max(0, int(position))
+            except ValueError:
+                self._resume_ms = 0
+        else:
+            self._resume_ms = 0
         self._stop_music()
         if self._mci_ok:
-            self._mci(f"close {self._alias}")
+            with self._device_lock:
+                self._mci(f"close {self._alias}")
             self._mci_ok = False
         threading.Thread(target=self._rebuild_track, daemon=True).start()
 
@@ -921,12 +1046,13 @@ class Audio:
             return ""
         return buffer.value
 
-    def _schedule_loop(self) -> None:
+    def _schedule_loop(self, start_ms: int = 0) -> None:
         """Planuje restart utworu, gdy tylko się skończy (timer w głównej pętli Tk)."""
         self._cancel_loop()
         if self.root is None or not self._mci_ok or self._music_seconds <= 0.5:
             return
-        delay = int(self._music_seconds * 1000) + 150
+        remaining = max(0.2, self._music_seconds - start_ms / 1000.0)
+        delay = int(remaining * 1000) + 150
         try:
             self._loop_job = self.root.after(delay, self._loop_music)
         except tk.TclError:  # pragma: no cover - okno już zamknięte
@@ -1030,19 +1156,222 @@ class Audio:
                 self._preview_threads.discard(current)
 
     def play(self, name: str) -> None:
-        if not self.settings.get("sound") or self._sfx_level <= 0 or winsound is None:
+        """Kolejkuje efekt — wywołanie z UI jest natychmiastowe (bez I/O)."""
+        if self._closed or not self.settings.get("sound") or self._sfx_level <= 0:
             return
-        # Szybkie klikanie restartowało ten sam dźwięk w połowie i trzeszczało.
-        # Minimalny odstęp zostawia krótką przerwę między klikami.
-        interval = 0.065 if name == "click" else 0.035
-        now = time.perf_counter()
-        if now - self._last_play.get(name, 0.0) < interval:
+        if winsound is None and _WINMM is None:
             return
-        self._last_play[name] = now
-        # PlaySound nie umie odtwarzać asynchronicznie z pamięci (RuntimeError),
-        # więc efekty idą z plików — pliki są już w bieżącej głośności.
+        self._ensure_sfx_worker()
+        # skrajny spam (autoklik): przy przepełnieniu wypada najstarszy klik
+        self._sfx_post(name)
+
+    def _warm_sfx(self) -> None:
+        """Otwiera pulę głosów — wyłącznie na wątku efektów (wspólny lock puli)."""
+        if _WINMM is None or self._closed:
+            return
+        with self._sfx_pool_lock:
+            if self._sfx_paused or self._sfx_pools.get("click"):
+                return
+            path = self.sfx.get("click")
+            if path is None or not path.is_file():
+                return
+            self._open_sfx_pool("click", path)
+
+    def _queue_warm(self) -> None:
+        """Zleca wątkowi efektów otwarcie puli zawczasu."""
+        if _WINMM is None or self._closed or self._sfx_paused:
+            return
+        self._ensure_sfx_worker()
+        self._sfx_post(("warm", None))
+
+    def _sfx_post(self, item: object) -> bool:
+        """Wrzuca polecenie do kolejki; przy przepełnieniu usuwa najstarsze."""
+        for _ in range(4):
+            try:
+                self._sfx_queue.put_nowait(item)
+                return True
+            except queue.Full:
+                try:
+                    self._sfx_queue.get_nowait()
+                except queue.Empty:
+                    pass
+        return False
+
+    def _ensure_sfx_worker(self) -> None:
+        worker = self._sfx_worker
+        if worker is not None and worker.is_alive():
+            return
+        with self._sfx_pool_lock:
+            worker = self._sfx_worker
+            if worker is not None and worker.is_alive():
+                return
+            self._sfx_worker = threading.Thread(
+                target=self._sfx_loop, name="aurumfall-sfx", daemon=True
+            )
+            self._sfx_worker.start()
+
+    def _sfx_loop(self) -> None:
+        try:
+            while not self._closed:
+                try:
+                    item = self._sfx_queue.get(timeout=0.4)
+                except queue.Empty:
+                    continue
+                if item is None:
+                    break
+                if isinstance(item, tuple):
+                    kind, done = item
+                    if kind == "warm":
+                        self._warm_sfx()
+                    elif kind == "close":
+                        self._close_pools_here()
+                        if done is not None:
+                            done.set()
+                    continue
+                if not isinstance(item, str):
+                    continue
+                try:
+                    self._play_sfx_now(item)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+        finally:
+            # głosy zamyka ten sam wątek, który je otwierał i zapisywał
+            self._close_pools_here()
+
+    @staticmethod
+    def _load_sfx_voice(path: Path) -> tuple[bytes, _WaveFormat] | None:
+        """Wczytuje cały efekt do pamięci — odtwarzanie nie dotknie już dysku."""
+        try:
+            with wave.open(str(path)) as handle:
+                channels = handle.getnchannels()
+                width = handle.getsampwidth()
+                rate = handle.getframerate()
+                frames = handle.readframes(handle.getnframes())
+        except (OSError, EOFError, wave.Error):
+            return None
+        if not frames or channels < 1 or width not in (1, 2):
+            return None
+        fmt = _WaveFormat(
+            1, channels, rate, rate * channels * width, channels * width, width * 8, 0
+        )
+        return frames, fmt
+
+    def _open_sfx_pool(self, name: str, path: Path) -> list[_SfxVoice]:
+        """Otwiera kilka głosów waveOut z buforem w pamięci (wywołanie pod lockiem)."""
+        self._sfx_pools[name] = []
+        loaded = self._load_sfx_voice(path)
+        if loaded is None or _WINMM is None:
+            return []
+        frames, fmt = loaded
+        voices: list[_SfxVoice] = []
+        count = SFX_VOICES if name == "click" else 2
+        with self._device_lock:
+            for _ in range(count):
+                handle = ctypes.c_void_p()
+                if (
+                    _WINMM.waveOutOpen(
+                        ctypes.byref(handle), _WAVE_MAPPER, ctypes.byref(fmt), None, None, 0
+                    )
+                    != 0
+                ):
+                    break
+                buffer = ctypes.create_string_buffer(frames, len(frames))
+                header = _WaveHdr(
+                    ctypes.cast(buffer, ctypes.POINTER(ctypes.c_char)),
+                    len(frames),
+                    0,
+                    None,
+                    0,
+                    0,
+                    None,
+                    None,
+                )
+                if (
+                    _WINMM.waveOutPrepareHeader(
+                        handle, ctypes.byref(header), ctypes.sizeof(header)
+                    )
+                    != 0
+                ):
+                    _WINMM.waveOutClose(handle)
+                    break
+                voices.append(_SfxVoice(handle, header, buffer))
+        self._sfx_pools[name] = voices
+        return voices
+
+    def _close_pool(self, name: str) -> None:
+        """Zamyka głosy jednego efektu (wywołanie pod lockiem)."""
+        voices = self._sfx_pools.pop(name, ())
+        if _WINMM is None:
+            return
+        with self._device_lock:
+            for voice in voices:
+                _WINMM.waveOutReset(voice.handle)
+                _WINMM.waveOutUnprepareHeader(
+                    voice.handle, ctypes.byref(voice.header), ctypes.sizeof(voice.header)
+                )
+                _WINMM.waveOutClose(voice.handle)
+
+    def _close_pools_here(self) -> None:
+        """Zamyka głosy na wątku efektów (wywołanie pod lockiem)."""
+        with self._sfx_pool_lock:
+            for name in list(self._sfx_pools):
+                self._close_pool(name)
+
+    def _close_sfx_pools(self) -> None:
+        """Zamyka pulę zdalnie, na wątku efektów (tam trafiają wszystkie zapisy)."""
+        if _WINMM is None:
+            with self._sfx_pool_lock:
+                self._sfx_pools.clear()
+            return
+        worker = self._sfx_worker
+        if worker is None or not worker.is_alive():
+            with self._sfx_pool_lock:
+                self._sfx_pools.clear()
+            return
+        if threading.current_thread() is worker:
+            self._close_pools_here()
+            return
+        done = threading.Event()
+        if not self._sfx_post(("close", done)):
+            return
+        done.wait(timeout=1.5)
+
+    def _play_sfx_now(self, name: str) -> None:
+        """Wątek efektów: gra na wolnym głosie, bez przerywania poprzedniego."""
         path = self.sfx.get(name)
         if path is None or not path.is_file():
+            return
+        if _WINMM is not None:
+            if self._sfx_paused:
+                # trwa przepisywanie plików po zmianie głośności: lepiej pominąć
+                # ten klik, niż doganiać go po zakończeniu zapisu
+                return
+            with self._sfx_pool_lock:
+                voices = self._sfx_pools.get(name)
+                if voices is None:
+                    voices = self._open_sfx_pool(name, path)
+                if voices:
+                    index = self._sfx_next.get(name, 0) % len(voices)
+                    self._sfx_next[name] = index + 1
+                    voice = voices[index]
+                    if not (voice.header.dwFlags & _WHDR_DONE):
+                        # ten głos jeszcze gra — zaczynamy go od początku
+                        _WINMM.waveOutReset(voice.handle)
+                    # osobny głos na klik: dźwięki się nie ucinają, a zapis
+                    # bufora z pamięci wraca w ~0,2 ms nawet przy muzyce MCI
+                    if (
+                        _WINMM.waveOutWrite(
+                            voice.handle,
+                            ctypes.byref(voice.header),
+                            ctypes.sizeof(voice.header),
+                        )
+                        == 0
+                    ):
+                        return
+                    # usuń wpis: następny klik spróbuje otworzyć pulę od nowa
+                    self._close_pool(name)
+        # awaryjnie: pojedynczy kanał winsound (starsze systemy bez waveOut)
+        if winsound is None:
             return
         try:
             winsound.PlaySound(
@@ -1072,10 +1401,16 @@ class Audio:
             self._ready_world = None
             self._pending_world = ""
         self._cancel_loop()
+        self._sfx_post(None)
+        worker = self._sfx_worker
+        if worker is not None:
+            worker.join(timeout=1.0)
+            self._sfx_worker = None
         if self._restart is not None:
             self._restart.cancel()
         if self._mci_ok:
-            self._mci(f"close {self._alias}")
+            with self._device_lock:
+                self._mci(f"close {self._alias}")
             self._mci_ok = False
             self._music_open = False
         # zatrzymaj też efekty winsound: puszczony plik podglądu musi być wolny,
@@ -3310,7 +3645,9 @@ class CoinButton(tk.Canvas):
         self._job: str | None = None
         self._ripples: list[dict] = []
         self._particles: list[dict] = []
+        self._floats: list[dict] = []
         self._float_seq = 0
+        self._last_tick = time.perf_counter()
 
         self.bind("<Button-1>", self._handle_click)
         self.bind("<Return>", lambda _event: self._on_click(*self.center()))
@@ -3341,6 +3678,8 @@ class CoinButton(tk.Canvas):
             self.delete(effect["item"])
         self._ripples = []
         self._particles = []
+        self._floats = []
+        self.delete("float")
         self._draw()
 
     def center(self) -> tuple[float, float]:
@@ -3354,6 +3693,8 @@ class CoinButton(tk.Canvas):
             self.delete(effect["item"])
         self._ripples = []
         self._particles = []
+        self._floats = []
+        self.delete("float")
         self._size = size
         self.configure(width=size, height=size)
         self._draw()
@@ -3366,26 +3707,36 @@ class CoinButton(tk.Canvas):
 
     def _ensure_running(self) -> None:
         if self._job is None:
-            self._job = self.after(45, self._tick)
+            self._last_tick = time.perf_counter()
+            self._job = self.after(33, self._tick)
 
     # --- animacja ---
 
     def _tick(self) -> None:
+        """Jeden ticker 30 fps. Skalowanie przez canvas.scale zamiast kasowania
+        i rysowania ~50 elementów w każdej klatce."""
         self._job = None
         if not self.winfo_exists():
             return
+        now = time.perf_counter()
+        # dt w jednostkach dawnej klatki 45 ms — stałe animacji zostają te same
+        dt = min(3.0, max(0.15, (now - self._last_tick) / 0.045))
+        self._last_tick = now
         if self._animations:
-            self._phase += 0.045
+            self._phase += 0.045 * dt
             if self._pop > 0.0:
-                self._pop = max(0.0, self._pop - 0.09)
+                self._pop = max(0.0, self._pop - 0.09 * dt)
             scale = 1.0 + 0.015 * math.sin(self._phase * 2.4) - 0.075 * self._pop
-            if abs(scale - self._scale) > 0.004:
+            if abs(scale - self._scale) > 0.0015:
+                cx, cy = self.center()
+                factor = scale / self._scale
+                self.scale("coin", cx, cy, factor, factor)
                 self._scale = scale
-                self._draw()
-        self._update_ripples()
-        self._update_particles()
-        if self._animations or self._ripples or self._particles:
-            self._job = self.after(45, self._tick)
+        self._update_ripples(dt)
+        self._update_particles(dt)
+        self._update_floats(dt)
+        if self._animations or self._ripples or self._particles or self._floats:
+            self._job = self.after(33, self._tick)
 
     def pop(self) -> None:
         self._pop = 1.0
@@ -3419,7 +3770,7 @@ class CoinButton(tk.Canvas):
         if not self._animations:
             return
         # przy spamie kliknięć nie zasypujemy canvasa setkami cząsteczek
-        count = min(count, max(0, 90 - len(self._particles)))
+        count = min(count, max(0, 60 - len(self._particles)))
         if count <= 0:
             return
         for _ in range(count):
@@ -3442,11 +3793,11 @@ class CoinButton(tk.Canvas):
             )
         self._ensure_running()
 
-    def _update_ripples(self) -> None:
+    def _update_ripples(self, dt: float = 1.0) -> None:
         alive: list[dict] = []
         for ripple in self._ripples:
-            ripple["r"] += ripple["step"]
-            ripple["life"] -= ripple["fade"]
+            ripple["r"] += ripple["step"] * dt
+            ripple["life"] -= ripple["fade"] * dt
             if ripple["life"] <= 0:
                 self.delete(ripple["item"])
                 continue
@@ -3458,13 +3809,13 @@ class CoinButton(tk.Canvas):
             alive.append(ripple)
         self._ripples = alive
 
-    def _update_particles(self) -> None:
+    def _update_particles(self, dt: float = 1.0) -> None:
         alive: list[dict] = []
         for particle in self._particles:
-            particle["x"] += particle["vx"]
-            particle["y"] += particle["vy"]
-            particle["vy"] += 0.16
-            particle["life"] -= 0.045
+            particle["x"] += particle["vx"] * dt
+            particle["y"] += particle["vy"] * dt
+            particle["vy"] += 0.16 * dt
+            particle["life"] -= 0.045 * dt
             dot = particle["size"]
             x, y = particle["x"], particle["y"]
             inside = dot + 1 <= x <= self._size - dot - 1 and dot + 1 <= y <= self._size - dot - 1
@@ -3585,9 +3936,8 @@ class CoinButton(tk.Canvas):
     # --- unoszące się liczby ---
 
     def float_text(self, text: str, x: float, y: float, color: str = GOLD_SOFT) -> None:
-        """Unosząca się liczba z cieniem - cień i lico ruszają się razem."""
-        # limitek unoszących się liczb: każda to 10 zaplanowanych ruchów
-        if len(self.find_withtag("float")) >= 24:
+        """Unosząca się liczba: jedna lista ruchu zamiast 10 timerów na klik."""
+        if len(self._floats) >= 12:
             return
         x += random.randint(-16, 16)
         y = min(max(y, 40), self._size - 40)
@@ -3601,16 +3951,19 @@ class CoinButton(tk.Canvas):
             x, y, text=text, fill=color,
             font=(FONT, 15, "bold"), tags=("float", group),
         )
-        self._rise(group, 10)
+        self._floats.append({"group": group, "life": 1.0})
+        self._ensure_running()
 
-    def _rise(self, item: int, steps: int) -> None:
-        if not self.winfo_exists() or not self.find_withtag(item):
-            return
-        self.move(item, 0, -3)
-        if steps > 0:
-            self.after(40, self._rise, item, steps - 1)
-        else:
-            self.delete(item)
+    def _update_floats(self, dt: float = 1.0) -> None:
+        alive: list[dict] = []
+        for entry in self._floats:
+            entry["life"] -= 0.10 * dt
+            if entry["life"] <= 0:
+                self.delete(entry["group"])
+                continue
+            self.move(entry["group"], 0, -3.0 * dt)
+            alive.append(entry)
+        self._floats = alive
 
 
 # -------------------------------------------------------- pasek postepu ---
@@ -3842,6 +4195,37 @@ class BadgePill(tk.Frame):
         ).pack()
 
 
+_SCROLL_BOUND = False
+
+
+def _wheel_frame(widget: tk.Misc | None) -> "ScrollFrame | None":
+    """Najbliższa przewijana ramka nad widgetem — bez pytania okna o punkt."""
+    while widget is not None:
+        owner = getattr(widget, "_scroll_owner", None)
+        if owner is not None:
+            return owner
+        widget = getattr(widget, "master", None)
+    return None
+
+
+def _dispatch_wheel(event: tk.Event) -> str | None:
+    """Jedno kółko dla całej gry: przewija tylko ramkę pod kursorem."""
+    frame = _wheel_frame(getattr(event, "widget", None))
+    if frame is None:
+        return None
+    delta = int(getattr(event, "delta", 0) or 0)
+    if not delta:
+        return "break"
+    # 120 = jeden klik kółka; touchpady dają mniejsze wartości, więc
+    # ułamki zbieramy, zamiast gubić je przez int(delta / 120) == 0
+    frame._wheel_acc += -delta / 120.0
+    steps = int(frame._wheel_acc)
+    if steps:
+        frame._wheel_acc -= steps
+        frame.canvas.yview_scroll(steps, "units")
+    return "break"
+
+
 class ScrollFrame(tk.Frame):
     def __init__(self, parent: tk.Misc, bg: str = PANEL) -> None:
         super().__init__(parent, bg=bg)
@@ -3856,23 +4240,22 @@ class ScrollFrame(tk.Frame):
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
         self.inner.bind("<Configure>", self._sync_scrollregion)
         self.canvas.bind("<Configure>", self._sync_width)
-        self.canvas.bind_all("<MouseWheel>", self._on_wheel, add="+")
+        self._wheel_acc = 0.0
+        # znacznik dla jednego globalnego handlera kółka: żadnych bind_all
+        # na każdą ramkę (kosmetyki dokładały kolejny przy każdym otwarciu)
+        self._scroll_owner = self
+        self.canvas._scroll_owner = self
+        self.inner._scroll_owner = self
+        global _SCROLL_BOUND
+        if not _SCROLL_BOUND:
+            _SCROLL_BOUND = True
+            self.bind_all("<MouseWheel>", _dispatch_wheel, add="+")
 
     def _sync_scrollregion(self, _event: tk.Event | None = None) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
     def _sync_width(self, event: tk.Event) -> None:
         self.canvas.itemconfigure(self._window, width=event.width)
-
-    def _on_wheel(self, event: tk.Event) -> str | None:
-        widget = self.winfo_containing(event.x_root, event.y_root)
-        while widget is not None:
-            if widget is self.canvas:
-                self.canvas.yview_scroll(int(-event.delta / 120), "units")
-                return "break"
-            widget = getattr(widget, "master", None)
-        return None
-
 
 # ------------------------------------------------------- wiersz sklepu ---
 
@@ -4638,6 +5021,7 @@ class GoldenCoin(tk.Canvas):
         self._command = command
         self._phase = 0.0
         self._job: str | None = None
+        self._glint: int | None = None
         self._draw()
         self.bind("<Button-1>", lambda _event: self._command())
 
@@ -4684,13 +5068,19 @@ class GoldenCoin(tk.Canvas):
             fill="#e8c46a", outline="",
         )
 
+        self._glint = self.create_polygon(
+            self._glint_points(), fill="#fff6d0", outline=""
+        )
+
+    def _glint_points(self) -> list[float]:
+        """Punkty wirującego błysku — liczone co klatkę, bez rysowania monety."""
+        r = self.SIZE * 0.335
+        cx = cy = self.SIZE / 2
         angle = self._phase * 0.9
         glint_x = cx + math.cos(angle) * r * 0.80
         glint_y = cy + math.sin(angle) * r * 0.80
-        glint = 3.2 + 1.6 * pulse
-        self.create_polygon(
-            star_points(glint_x, glint_y, glint, glint * 0.25, 4), fill="#fff6d0", outline=""
-        )
+        glint = 3.2 + 1.6 * (0.5 + 0.5 * math.sin(self._phase))
+        return star_points(glint_x, glint_y, glint, glint * 0.25, 4)
 
     def start(self) -> None:
         self._stop_job()
@@ -4700,13 +5090,20 @@ class GoldenCoin(tk.Canvas):
         self._job = None
         if not self.winfo_exists():
             return  # okno przebudowane w trakcie animacji - nic już nie rysujemy
-        self._phase += 0.5
+        # 30 fps: przesuwamy tylko błysk (jedno coords), moneta rysowana raz
+        self._phase += 0.138
         try:
-            self._draw()
-        except tk.TclError:  # pragma: no cover - okno zamknięte
-            return
+            if self._glint is None:
+                self._draw()
+            else:
+                self.coords(self._glint, *self._glint_points())
+        except tk.TclError:
+            try:
+                self._draw()
+            except tk.TclError:  # pragma: no cover - okno zamknięte
+                return
         try:
-            self._job = self.after(120, self._pulse)
+            self._job = self.after(33, self._pulse)
         except tk.TclError:  # pragma: no cover - okno zamknięte
             self._job = None
 
@@ -5101,6 +5498,8 @@ class ClickerApp:
         self._bg_world: str | None = None
         self._bg_slide_job: str | None = None
         self._bg_old: int | None = None
+        self._bg_phase = 0.0
+        self._bg_drift = 0.0
         self._shown_coins = self.state.coins
         self._star_phase = 0.0
         self._stars: list[tuple[int, float, float]] = []
@@ -6152,7 +6551,7 @@ class ClickerApp:
 
         self.backdrop.place(x=0, y=0, width=width, height=height)
         if self._bg_item is not None:
-            origin_x, origin_y = self._bg_origin()
+            origin_x, origin_y = self._bg_position()
             self.backdrop.coords(self._bg_item, origin_x, origin_y)
 
         # Panel nie może wyjść za okno: przy wąskim oknie (albo po powrocie z F11)
@@ -6282,6 +6681,11 @@ class ClickerApp:
             return width / 2, height / 2
         return art.width() / 2, height - art.height() / 2
 
+    def _bg_position(self) -> tuple[float, float]:
+        """Pozycja tapety wraz z powolnym ruchem paralaksy (kilka pikseli)."""
+        x, y = self._bg_origin()
+        return x, y + getattr(self, "_bg_drift", 0.0)
+
     def _apply_world_background(self, world_id: str) -> None:
         """Tapeta w tle zależy od świata; nowa planeta wsuwa się płynnie z boku."""
         if world_id == self._bg_world:
@@ -6313,7 +6717,7 @@ class ClickerApp:
         self._bg_world = world_id
         self._background_art = art
         width = self.root.winfo_width() or WINDOW_W
-        origin_x, origin_y = self._bg_origin()
+        origin_x, origin_y = self._bg_position()
         new_item = self.backdrop.create_image(
             origin_x + width * 0.4, origin_y, image=art, anchor="center"
         )
@@ -6347,7 +6751,7 @@ class ClickerApp:
         if not self.root.winfo_exists():
             return
         width = self.root.winfo_width() or WINDOW_W
-        origin_x, origin_y = self._bg_origin()
+        origin_x, origin_y = self._bg_position()
         total = 10
         ease = 1.0 - (1.0 - min(1.0, (step + 1) / total)) ** 2
         self.backdrop.coords(
@@ -6519,24 +6923,24 @@ class ClickerApp:
         tick = getattr(self, "_star_tick", 0) + 1
         self._star_tick = tick
         if self.state.settings.get("animations", True):
-            self._star_phase += 0.12
-            # Gwiazdy migoczą co drugą klatkę — oko tego nie widzi, a canvas
-            # nie przerysowuje kilkudziesięciu elementów 11 razy na sekundę.
-            if tick % 2 == 0:
-                for item, phase, speed in self._stars:
-                    glow = 0.15 + 0.75 * (
-                        0.5 + 0.5 * math.sin(self._star_phase * speed + phase)
-                    )
-                    self.backdrop.itemconfigure(
-                        item, fill=mix("#0e1728", "#dfe8ff", glow)
-                    )
-            if tick % 2 == 0 and getattr(self, "_dust", None):
+            # 20 fps: migotanie gwiazd i pył były wcześniej skokowe (4 fps)
+            self._star_phase += 0.05
+            self._drift_background(tick)
+            self._float_banner_planet()
+            for item, phase, speed in self._stars:
+                glow = 0.15 + 0.75 * (
+                    0.5 + 0.5 * math.sin(self._star_phase * speed + phase)
+                )
+                self.backdrop.itemconfigure(
+                    item, fill=mix("#0e1728", "#dfe8ff", glow)
+                )
+            if getattr(self, "_dust", None):
                 width = self.root.winfo_width() or WINDOW_W
                 height = self.root.winfo_height() or WINDOW_H
                 for entry in self._dust:
                     item, x, y, speed, phase, radius = entry
-                    y -= speed * 2.0
-                    x += math.sin(self._star_phase * 0.18 + phase) * 0.5
+                    y -= speed * 0.42
+                    x += math.sin(self._star_phase * 0.18 + phase) * 0.10
                     if y < 96:
                         y = height - 12
                         x = random.uniform(6, max(7, width - 6))
@@ -6545,7 +6949,36 @@ class ClickerApp:
                     )
                     entry[1] = x
                     entry[2] = y
-        self._star_job = self.root.after(120, self._animate_stars)
+        self._star_job = self.root.after(50, self._animate_stars)
+
+    def _drift_background(self, tick: int) -> None:
+        """Bardzo wolny przesuw tapety: warstwy tła i gwiazd tworzą paralaksę.
+
+        Ruch to kilka pikseli na kilkadziesiąt sekund i jedno `coords` na
+        ~0,5 s, więc nie obciąża renderowania w każdej klatce.
+        """
+        if tick % 8 != 0 or self._bg_item is None:
+            return
+        self._bg_phase += 0.045
+        # tylko w dół: tapeta jest wyrównana do dołu i zapas kadru ma u góry
+        self._bg_drift = 4.0 + 4.0 * math.sin(self._bg_phase)
+        try:
+            self.backdrop.coords(self._bg_item, *self._bg_position())
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            pass
+
+    def _float_banner_planet(self) -> None:
+        """Planeta w banerze delikatnie unosi się — żywy obiekt, nie naklejka."""
+        item = getattr(self, "_banner_planet_item", None)
+        if item is None:
+            return
+        banner_h = self.world_banner.winfo_height() or 120
+        banner_w = max(240, self.world_banner.winfo_width() or 430)
+        bob = 1.6 * math.sin(self._star_phase * 0.20)
+        try:
+            self.world_banner.coords(item, banner_w - 74, banner_h / 2 + bob)
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            pass
 
     def _build_arena(self) -> None:
         arena = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
@@ -9473,6 +9906,8 @@ class ClickerApp:
     def _select_tab(self, key: str) -> None:
         previous = getattr(self, "_current_tab", None)
         self._current_tab = key
+        # tkraise jest tańsze od mapowania jednej zakładki: grid_remove wymuszał
+        # pełny relayout sklepu i dawał p95 ~90 ms zamiast ~33 ms
         self.tabs[key].tkraise()
         if previous is not None and previous != key and getattr(self, "audio", None) is not None:
             self.audio.play("tab")
@@ -9485,7 +9920,7 @@ class ClickerApp:
         self._move_underline(key)
         if key == "players":
             self._refresh_players()
-        # odśwież od razu nowo pokazaną zakładkę — ukryte nie marnują klatek
+        # odśwież pokazaną zakładkę; refresh sam pomija ukryte
         self.refresh()
 
     def _move_underline(self, key: str) -> None:
@@ -9494,6 +9929,14 @@ class ClickerApp:
         if width <= 1:
             width = button.winfo_reqwidth()
         self._underline_target = (float(button.winfo_x()), float(width))
+        # szybkie klikanie zakładek uruchamiało kilka animacji naraz i podkreślenie
+        # skakało między nimi — nowa zmiana zatrzymuje poprzednią
+        if getattr(self, "_underline_job", None) is not None:
+            try:
+                self.root.after_cancel(self._underline_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._underline_job = None
         if not self.state.settings.get("animations", True):
             x, w = self._underline_target
             self.tab_underline.coords(self._underline_rect, x, 0, x + w, 3)
@@ -9509,7 +9952,9 @@ class ClickerApp:
         next_w = width + (target_w - width) * 0.55
         self.tab_underline.coords(self._underline_rect, next_x, 0, next_x + next_w, 3)
         if step < 8 and (abs(target_x - next_x) > 1.0 or abs(target_w - next_w) > 1.0):
-            self.root.after(16, self._underline_step, step + 1)
+            self._underline_job = self.root.after(16, self._underline_step, step + 1)
+        else:
+            self._underline_job = None
 
     def set_buy_mode(self, mode: int | None) -> None:
         self.buy_mode = mode
@@ -9676,7 +10121,10 @@ class ClickerApp:
             ),
         )
 
-        if getattr(self, "_current_tab", None) == "upgrades":
+        # ukryte zakładki nie marnują klatek: odświeżamy tylko widoczną,
+        # a pozostałe nadrobią przy swoim _select_tab
+        tab = getattr(self, "_current_tab", None)
+        if tab == "upgrades":
             for upgrade in UPGRADES:
                 level = state.levels[upgrade.id]
                 count = self._effective_count(upgrade)
@@ -9685,7 +10133,7 @@ class ClickerApp:
 
         owned_worlds = state.unlocked_worlds()
         owned_ids = {w.id for w in owned_worlds}
-        if getattr(self, "_current_tab", None) == "worlds":
+        if tab == "worlds":
             for w in WORLDS:
                 self.world_rows[w.id].refresh(
                     w.id in owned_ids,
@@ -9693,100 +10141,111 @@ class ClickerApp:
                     state.coins,
                     state.prestige,
                 )
-        set_text(
-            self.world_summary,
-            tr(
-                f"Światy {len(owned_worlds)} / {len(WORLDS)}"
-                f"   ·   prestiż {state.prestige} pkt ({state.prestige_available()} do wydania)",
-                f"Worlds {len(owned_worlds)} / {len(WORLDS)}"
-                f"   ·   points {state.prestige} ({state.prestige_available()} to spend)",
-            ),
-        )
+            set_text(
+                self.world_summary,
+                tr(
+                    f"Światy {len(owned_worlds)} / {len(WORLDS)}"
+                    f"   ·   prestiż {state.prestige} pkt ({state.prestige_available()} do wydania)",
+                    f"Worlds {len(owned_worlds)} / {len(WORLDS)}"
+                    f"   ·   points {state.prestige} ({state.prestige_available()} to spend)",
+                ),
+            )
 
-        if self._daily_box is not None and state.quest_day != self._quest_day:
+        # same liczby do podsumowań: zbiory są tanie, wiersze już nie
+        quest_done = sum(1 for quest in QUESTS if quest.id in state.quests)
+        unlocked_count = sum(1 for ach in ACHIEVEMENTS if ach.id in state.achievements)
+
+        if tab == "quests" and self._daily_box is not None and state.quest_day != self._quest_day:
             self._rebuild_daily_rows()
-        for quest in state.active_daily_quests():
-            row = self.daily_rows.get(quest.id)
-            if row is not None:
-                row.refresh(
-                    quest.id in state.daily_done, state.daily_progress(quest), quest.target
+        if tab == "quests":
+            for quest in state.active_daily_quests():
+                row = self.daily_rows.get(quest.id)
+                if row is not None:
+                    row.refresh(
+                        quest.id in state.daily_done, state.daily_progress(quest), quest.target
+                    )
+            weekly_row = self.daily_rows.get(WEEKLY_QUEST.id)
+            if weekly_row is not None:
+                weekly_row.refresh(
+                    state.weekly_done,
+                    state.daily_progress(WEEKLY_QUEST, weekly=True),
+                    WEEKLY_QUEST.target,
                 )
-        weekly_row = self.daily_rows.get(WEEKLY_QUEST.id)
-        if weekly_row is not None:
-            weekly_row.refresh(
-                state.weekly_done, state.daily_progress(WEEKLY_QUEST, weekly=True), WEEKLY_QUEST.target
-            )
-        if state.event_quest:
-            event_row = self.daily_rows.get(str(state.event_quest.get("id") or "event"))
-            if event_row is not None:
-                event_row.refresh(
-                    state.event_done,
-                    state.event_quest_progress(),
-                    as_number(state.event_quest.get("target")),
+            if state.event_quest:
+                event_row = self.daily_rows.get(str(state.event_quest.get("id") or "event"))
+                if event_row is not None:
+                    event_row.refresh(
+                        state.event_done,
+                        state.event_quest_progress(),
+                        as_number(state.event_quest.get("target")),
+                    )
+            for quest in QUESTS:
+                self.quest_rows[quest.id].refresh(
+                    quest.id in state.quests, quest.progress(state), quest.target
                 )
-
-        quest_done = 0
-        for quest in QUESTS:
-            done = quest.id in state.quests
-            quest_done += int(done)
-            self.quest_rows[quest.id].refresh(done, quest.progress(state), quest.target)
-        set_text(
-            self.quest_summary,
-            tr(
-                f"Ukończone {quest_done} / {len(QUESTS)}   ·   każdy daje +{int(QUEST_BONUS * 100)}% dochodu",
-                f"Completed {quest_done} / {len(QUESTS)}   ·   each one gives +{int(QUEST_BONUS * 100)}% income",
-            ),
-        )
-
-        unlocked_count = 0
-        for achievement in ACHIEVEMENTS:
-            unlocked = achievement.id in state.achievements
-            unlocked_count += int(unlocked)
-            self.achievement_rows[achievement.id].refresh(unlocked)
-        set_text(
-            self.ach_summary,
-            tr(
-                f"Odblokowane {unlocked_count} / {len(ACHIEVEMENTS)}"
-                f"   ·   każde daje +{int(ACHIEVEMENT_BONUS * 100)}% dochodu",
-                f"Unlocked {unlocked_count} / {len(ACHIEVEMENTS)}"
-                f"   ·   each one gives +{int(ACHIEVEMENT_BONUS * 100)}% income",
-            ),
-        )
-
-        for mode, button in self.mode_buttons.items():
-            selected = mode == self.buy_mode
-            button.configure(
-                fg="#101828" if selected else TEXT_DIM,
-                bg=GOLD if selected else CHIP_BG,
-                activebackground=GOLD_SOFT if selected else PANEL_HOVER,
+            set_text(
+                self.quest_summary,
+                tr(
+                    f"Ukończone {quest_done} / {len(QUESTS)}"
+                    f"   ·   każdy daje +{int(QUEST_BONUS * 100)}% dochodu",
+                    f"Completed {quest_done} / {len(QUESTS)}"
+                    f"   ·   each one gives +{int(QUEST_BONUS * 100)}% income",
+                ),
             )
 
+        if tab == "achievements":
+            for achievement in ACHIEVEMENTS:
+                self.achievement_rows[achievement.id].refresh(
+                    achievement.id in state.achievements
+                )
+            set_text(
+                self.ach_summary,
+                tr(
+                    f"Odblokowane {unlocked_count} / {len(ACHIEVEMENTS)}"
+                    f"   ·   każde daje +{int(ACHIEVEMENT_BONUS * 100)}% dochodu",
+                    f"Unlocked {unlocked_count} / {len(ACHIEVEMENTS)}"
+                    f"   ·   each one gives +{int(ACHIEVEMENT_BONUS * 100)}% income",
+                ),
+            )
+
+        if tab == "upgrades":
+            for mode, button in self.mode_buttons.items():
+                selected = mode == self.buy_mode
+                button.configure(
+                    fg="#101828" if selected else TEXT_DIM,
+                    bg=GOLD if selected else CHIP_BG,
+                    activebackground=GOLD_SOFT if selected else PANEL_HOVER,
+                )
 
         self._refresh_buttons(now)
         self._refresh_daily_button()
         self._refresh_goal()
 
-        self.stat_vars["world"].set(f"{loc(world.name, world.en)} (×{fmt(world.multiplier)})")
-        self.stat_vars["run"].set(fmt(state.run_earned))
-        self.stat_vars["total"].set(fmt(state.total_earned))
-        self.stat_vars["clicks"].set(fmt(state.clicks))
-        self.stat_vars["income"].set(f"{fmt(state.income())} / s")
-        self.stat_vars["click"].set(fmt(state.click_value()))
-        self.stat_vars["mult"].set(f"×{fmt(state.global_multiplier() * state.boost_multiplier())}")
-        self.stat_vars["prestige"].set(
-            f"{state.prestige}  (+{fmt(state.prestige * PRESTIGE_BONUS * 100)}%)"
-        )
-        self.stat_vars["ach"].set(f"{unlocked_count} / {len(ACHIEVEMENTS)}")
-        self.stat_vars["quests"].set(f"{quest_done} / {len(QUESTS)}")
-        self.stat_vars["purchases"].set(fmt(state.purchases))
-        self.stat_vars["time"].set(format_duration(state.playtime))
+        if tab == "stats":
+            self.stat_vars["world"].set(f"{loc(world.name, world.en)} (×{fmt(world.multiplier)})")
+            self.stat_vars["run"].set(fmt(state.run_earned))
+            self.stat_vars["total"].set(fmt(state.total_earned))
+            self.stat_vars["clicks"].set(fmt(state.clicks))
+            self.stat_vars["income"].set(f"{fmt(state.income())} / s")
+            self.stat_vars["click"].set(fmt(state.click_value()))
+            self.stat_vars["mult"].set(f"×{fmt(state.global_multiplier() * state.boost_multiplier())}")
+            self.stat_vars["prestige"].set(
+                f"{state.prestige}  (+{fmt(state.prestige * PRESTIGE_BONUS * 100)}%)"
+            )
+            self.stat_vars["ach"].set(f"{unlocked_count} / {len(ACHIEVEMENTS)}")
+            self.stat_vars["quests"].set(f"{quest_done} / {len(QUESTS)}")
+            self.stat_vars["purchases"].set(fmt(state.purchases))
+            self.stat_vars["time"].set(format_duration(state.playtime))
 
     def _position_chip(self) -> None:
         box = self.backdrop.bbox(self._chip_text)
         if box is None:
             return
         left, top, right, bottom = box
-        self.backdrop.coords(self._chip_bg, left - 14, top - 8, right + 14, bottom + 8)
+        coords = (left - 14, top - 8, right + 14, bottom + 8)
+        if coords != getattr(self, "_chip_coords", None):
+            self._chip_coords = coords
+            self.backdrop.coords(self._chip_bg, *coords)
         self._place_discord_button()
         self._place_tiktok_button()
 
@@ -9799,7 +10258,11 @@ class ClickerApp:
         button = self.discord_button
         if button is None:
             return
-        button.place(x=max(150, self._chip_right_edge()), y=48, anchor="e")
+        x = max(150, self._chip_right_edge())
+        # `refresh` leci ~20 razy na sekundę; place() tylko gdy naprawdę się rusza
+        if x != getattr(self, "_discord_x", None):
+            self._discord_x = x
+            button.place(x=x, y=48, anchor="e")
 
     def _place_tiktok_button(self) -> None:
         """Przycisk TikTok stoi obok Discorda, po jego lewej stronie."""
@@ -9810,7 +10273,10 @@ class ClickerApp:
         discord = self.discord_button
         if discord is not None:
             right -= max(discord.winfo_reqwidth(), 90) + 8
-        button.place(x=max(150, right), y=48, anchor="e")
+        x = max(150, right)
+        if x != getattr(self, "_tiktok_x", None):
+            self._tiktok_x = x
+            button.place(x=x, y=48, anchor="e")
 
     def _open_url(self, url: str) -> None:
         """Otwiera adres w domyslnej przegladarce (fallback: systemowy startfile)."""
