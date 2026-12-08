@@ -59,9 +59,25 @@ import urllib.request
 import wave
 import webbrowser
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from pathlib import Path
-from tkinter import filedialog, ttk
-from typing import Callable
+from tkinter import filedialog
+
+import ui_fonts
+import ui_gfx
+import ui_rows
+from ui_rows import (
+    AchievementCard,
+    BoardRow,
+    CardRow,
+    PillButton,
+    QuestCard,
+    SlimScrollbar,
+    StatCard,
+    TabButton,
+    UpgradeRow,
+    WorldCard,
+)
 
 try:  # MP3 dla muzyki: MCI potrafi wtedy zmieniać głośność w trakcie grania
     import lameenc
@@ -72,6 +88,11 @@ except Exception:  # pragma: no cover - bez lameenc gra działa jak dawniej
 
 BG = "#05070f"
 PANEL = "#0a1220"
+# Płyta areny: gradient od góry do dołu plus złota krawędź z poświatą (mockup).
+ARENA_TOP = "#132039"
+ARENA_BOTTOM = "#070c18"
+ARENA_RADIUS = 14
+ARENA_LIGHT = 0.055  # refleks z góry: tyle samo w płycie i w tle etykiet
 CARD = "#0c1526"
 CARD_HOVER = "#14213a"
 PANEL_HOVER = "#16243c"
@@ -92,6 +113,306 @@ ROW_HOVER = "#172b4d"
 INFO = "#9fd0ff"
 
 FONT = "Segoe UI"
+FONT_MONO = "Consolas"
+FONT_DISPLAY = "Segoe UI"
+
+# Skala interfejsu (0.8-1.0). Zmienia czcionki, panele i grafiki, ale NIE
+# rozmiar okna ani tryb pełnoekranowy.
+UI_SCALE = 1.0
+
+
+def ui_font(size: int | float, weight: str | None = None) -> tuple:
+    """Font przeliczony przez aktualną skalę interfejsu."""
+    scaled = max(6, int(round(float(size) * UI_SCALE)))
+    return (FONT, scaled, weight) if weight else (FONT, scaled)
+
+
+def ui_mono(size: float, weight: str | None = None) -> tuple:
+    """Font liczb: stała szerokość cyfr, żeby licznik nie drgał."""
+    scaled = max(6, round(float(size) * UI_SCALE))
+    if weight == "bold":
+        return (FONT_MONO, scaled, "bold")
+    return (FONT_MONO, scaled, weight) if weight else (FONT_MONO, scaled)
+
+
+def ui_display(size: float, weight: str | None = None) -> tuple:
+    """Font nagłówków (Inter Display, gdy dostępny)."""
+    scaled = max(6, round(float(size) * UI_SCALE))
+    family = FONT_DISPLAY or FONT
+    return (family, scaled, weight) if weight else (family, scaled)
+
+
+def apply_font_family(root: tk.Misc) -> None:
+    """Wybiera rodziny widoczne dla Tk (wywołać raz, po powstaniu okna)."""
+    global FONT, FONT_MONO, FONT_DISPLAY
+    try:
+        FONT, FONT_MONO = ui_fonts.resolve(lambda: tkfont.families(root))
+        FONT_DISPLAY = ui_fonts.display_family()
+    except Exception:  # noqa: BLE001 - brak fontów nie może psuć gry
+        return
+
+
+def set_timer_resolution(high: bool) -> None:
+    """Windows domyślnie ma timer 15,6 ms — after(16) dawał ~20-31 ms.
+
+    Podniesienie rozdzielczości do 1 ms pozwala animacjom trafiać w 60 FPS.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        winmm = ctypes.windll.winmm
+        if high:
+            winmm.timeBeginPeriod(1)
+        else:
+            winmm.timeEndPeriod(1)
+    except Exception:  # noqa: BLE001 - brak winmm nie może psuć startu gry
+        pass
+
+
+# --- centralny zegar animacji ----------------------------------------------
+# Jedna klatka ~60 Hz dla całej gry. Wszystkie efekty (moneta, iskry, gwiazdy,
+# podkreślenie zakładki, toast, przejście tła, celebracja) zgłaszają tu swój
+# krok i dostają dt w sekundach. Dzięki temu animacje startują w tej samej
+# klatce, nie nakładają się i nie zostawiają po sobie zaplanowanych wywołań.
+
+FRAME_MS = 16
+FRAME_S = FRAME_MS / 1000.0
+_PERF_TRACE = bool(os.environ.get("AURUMFALL_PERF"))
+
+
+class _AnimEntry:
+    """Jedna animacja: funkcja kroku, kadencja i terminy następnych klatek."""
+
+    __slots__ = ("step", "every", "next_at", "last", "owner", "tag", "failed")
+
+    def __init__(
+        self,
+        step: Callable[[float], bool],
+        every: float,
+        now: float,
+        owner: tk.Misc | None,
+        tag: str,
+    ) -> None:
+        self.step = step
+        self.every = every
+        self.next_at = now
+        self.last = now
+        self.owner = owner
+        self.tag = tag
+        self.failed = False
+
+
+class Animator:
+    """Jeden zegar animacji dla całej gry.
+
+    * dokładnie jedna zaplanowana klatka (`after`) na całą aplikację,
+    * stały rytm klatek — opóźniona klatka nie przesuwa kolejnych,
+    * dt w sekundach, więc animacja nie przyspiesza przy zgubionej klatce,
+    * ten sam klucz nie może biec dwa razy (koniec zdublowanych pętli),
+    * animacja właściciela, którego widget zniknął, jest usuwana automatycznie,
+    * krok zwraca False, żeby zakończyć animację — nic nie zostaje w kolejce.
+    """
+
+    def __init__(self, root: tk.Misc) -> None:
+        self._root = root
+        self._entries: dict[str, _AnimEntry] = {}
+        self._order: list[str] = []
+        self._job: str | None = None
+        self._next_at = 0.0
+        self._in_pump = False
+        self._frames = 0
+        self._gaps: list[float] = []
+        self._durations: list[float] = []
+        self._entry_cost: dict[str, float] = {}
+        self._last_frame = 0.0
+
+    # --- rejestracja ------------------------------------------------------
+
+    def track(
+        self,
+        key: str,
+        step: Callable[[float], bool],
+        every_ms: int = FRAME_MS,
+        owner: tk.Misc | None = None,
+        tag: str = "",
+    ) -> str:
+        """Dodaje animację (albo podmienia krok już istniejącej).
+
+        Ten sam `key` nigdy nie utworzy drugiej pętli — to gwarantuje, że np.
+        ponowne wejście na zakładkę nie zdubluje animacji awatara.
+        """
+        now = time.perf_counter()
+        every = max(FRAME_MS, int(every_ms)) / 1000.0
+        entry = self._entries.get(key)
+        if entry is None:
+            self._entries[key] = _AnimEntry(step, every, now, owner, tag)
+            self._order.append(key)
+        else:
+            entry.step = step
+            entry.every = every
+            entry.owner = owner
+            entry.tag = tag
+            entry.failed = False
+        self._wake()
+        return key
+
+    def running(self, key: str) -> bool:
+        return key in self._entries
+
+    def stop(self, key: str) -> None:
+        if self._entries.pop(key, None) is not None:
+            try:
+                self._order.remove(key)
+            except ValueError:
+                pass
+        if not self._entries:
+            self._cancel()
+
+    def stop_owner(self, owner: tk.Misc) -> None:
+        for key in [k for k, e in self._entries.items() if e.owner is owner]:
+            self.stop(key)
+
+    def stop_tag(self, tag: str) -> None:
+        for key in [k for k, e in self._entries.items() if e.tag == tag]:
+            self.stop(key)
+
+    def stop_all(self) -> None:
+        self._entries.clear()
+        self._order.clear()
+        self._cancel()
+
+    # --- zegar ------------------------------------------------------------
+
+    def _wake(self) -> None:
+        if self._job is None and not self._in_pump:
+            self._next_at = time.perf_counter() + FRAME_S
+            self._job = self._root.after(FRAME_MS, self._pump)
+
+    def _cancel(self) -> None:
+        if self._job is not None:
+            try:
+                self._root.after_cancel(self._job)
+            except (tk.TclError, ValueError):
+                pass
+            self._job = None
+        self._next_at = 0.0
+
+    def _pump(self) -> None:
+        self._job = None
+        self._in_pump = True
+        try:
+            self._run_frame()
+        finally:
+            self._in_pump = False
+            if self._entries:
+                self._schedule_next()
+
+    def _run_frame(self) -> None:
+        try:
+            if not self._root.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        now = time.perf_counter()
+        if self._last_frame:
+            self._gaps.append(now - self._last_frame)
+            del self._gaps[:-240]
+        self._last_frame = now
+
+        for key in list(self._order):
+            entry = self._entries.get(key)
+            if entry is None:
+                continue
+            if entry.owner is not None:
+                try:
+                    if not entry.owner.winfo_exists():
+                        self.stop(key)
+                        continue
+                except tk.TclError:
+                    self.stop(key)
+                    continue
+            if entry.next_at > now:
+                continue
+            # stały rytm: kolejna klatka liczona od terminu, nie od „teraz”
+            entry.next_at += entry.every
+            if entry.next_at <= now:
+                entry.next_at = now + entry.every
+            dt = now - entry.last
+            entry.last = now
+            step_started = time.perf_counter() if _PERF_TRACE else 0.0
+            try:
+                keep = entry.step(dt)
+            except tk.TclError:
+                keep = False  # widget zniknął w trakcie klatki
+            except Exception:  # noqa: BLE001 - jedna animacja nie może zabić zegara
+                keep = False
+                if not entry.failed:
+                    entry.failed = True
+                    try:
+                        append_error_log(
+                            f"animacja {key}:\n{traceback.format_exc()}"
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+            if _PERF_TRACE:
+                self._entry_cost[key] = self._entry_cost.get(key, 0.0) + (
+                    time.perf_counter() - step_started
+                )
+            if not keep:
+                self.stop(key)
+
+        self._frames += 1
+        self._durations.append(time.perf_counter() - now)
+        del self._durations[:-240]
+        if _PERF_TRACE and self._frames % 300 == 0:
+            self._trace()
+
+    def _schedule_next(self) -> None:
+        self._next_at += FRAME_S
+        delay = (self._next_at - time.perf_counter()) * 1000.0
+        if delay < 1.0:
+            self._next_at = time.perf_counter() + FRAME_S
+            delay = FRAME_MS
+        try:
+            self._job = self._root.after(max(1, int(round(delay))), self._pump)
+        except tk.TclError:
+            self._job = None
+
+    def _trace(self) -> None:
+        """Diagnostyka (AURUMFALL_PERF=1): rozrzut klatek i koszt callbacków."""
+        def pct(values: list[float], ratio: float) -> float:
+            if not values:
+                return 0.0
+            ordered = sorted(values)
+            return ordered[min(len(ordered) - 1, int(len(ordered) * ratio))]
+
+        gaps = [g * 1000.0 for g in self._gaps]
+        work = [d * 1000.0 for d in self._durations]
+        shared = max(1e-6, sum(self._entry_cost.values()))
+        worst = sorted(self._entry_cost.items(), key=lambda kv: kv[1], reverse=True)[:4]
+        detail = " ".join(
+            f"{k.split(':')[0]}={v / shared * 100:.0f}%" for k, v in worst
+        )
+        print(
+            f"[anim] klatki p50={pct(gaps, 0.5):.1f} p95={pct(gaps, 0.95):.1f} "
+            f"max={max(gaps or [0.0]):.1f} ms | krok p50={pct(work, 0.5):.1f} "
+            f"p95={pct(work, 0.95):.1f} max={max(work or [0.0]):.1f} ms | "
+            f"animacje={len(self._entries)} | udzial: {detail}",
+            file=sys.stderr,
+        )
+        self._entry_cost.clear()
+
+
+def animator_for(widget: tk.Misc) -> "Animator | None":
+    """Znajduje zegar animacji przez łańcuch rodziców (jedno na okno)."""
+    node: tk.Misc | None = widget
+    while node is not None:
+        anim = getattr(node, "_animator", None)
+        if isinstance(anim, Animator):
+            return anim
+        node = getattr(node, "master", None)
+    return None
+
 
 # W wersji .exe (PyInstaller) pliki gry lądują w katalogu tymczasowym, ale zapis
 # musi leżeć obok .exe, żeby postęp przetrwał zamknięcie gry.
@@ -109,6 +430,21 @@ ASSETS_DIR = APP_DIR / "assets" if (APP_DIR / "assets").is_dir() else BUNDLE_DIR
 _IMAGES: dict[str, tk.PhotoImage | None] = {}
 
 
+def prepare_fonts() -> None:
+    """Rejestruje fonty z `assets/fonts` w procesie.
+
+    Musi się stać **przed** pierwszym `tk.Tk()`: Tk buduje listę rodzin przy
+    starcie i nie zauważy plików dołożonych później.
+    """
+    try:
+        ui_fonts.load(ASSETS_DIR / "fonts")
+    except Exception:  # noqa: BLE001 - brak fontów nie może psuć gry
+        return
+
+
+prepare_fonts()
+
+
 def load_image(name: str, cache: bool = True) -> tk.PhotoImage | None:
     """Wczytuje PNG z katalogu assets (domyslnie raz na plik). Brak pliku nie psuje gry."""
     if cache and name in _IMAGES:
@@ -123,6 +459,80 @@ def load_image(name: str, cache: bool = True) -> tk.PhotoImage | None:
     if cache:
         _IMAGES[name] = image
     return image
+
+
+_SCALED_IMAGES: dict[tuple[str, int, int], tk.PhotoImage | None] = {}
+_PIL_IMAGE = None
+_PIL_READY = False
+
+
+def _pil_image():
+    """Pillow jest opcjonalne: bez niego zostaje skalowanie Tk (subsample)."""
+    global _PIL_IMAGE, _PIL_READY
+    if not _PIL_READY:
+        _PIL_READY = True
+        try:
+            from PIL import Image
+        except Exception:
+            Image = None
+        _PIL_IMAGE = Image
+    return _PIL_IMAGE
+
+
+def scaled_image(name: str, factor: int = 1, width: int | None = None) -> tk.PhotoImage | None:
+    """PNG zmniejszony z wygładzaniem (Pillow/LANCZOS) i lekkim wyostrzeniem.
+
+    `subsample` w Tk bierze co n-ty piksel, więc krawędzie i tekstury planety
+    się rozsypują. Tutaj liczymy średnią z całego obszaru, a wynik trzymamy
+    w cache — każde zdjęcie skalujemy raz na rozmiar.
+    """
+    factor = max(1, int(factor))
+    key = (name, factor, int(width or 0))
+    if key in _SCALED_IMAGES:
+        return _SCALED_IMAGES[key]
+    path = ASSETS_DIR / name
+    photo: tk.PhotoImage | None = None
+    image_module = _pil_image()
+    if image_module is not None and path.is_file():
+        try:
+            from PIL import ImageFilter, ImageTk
+
+            with image_module.open(path) as source:
+                image = source.convert("RGBA")
+            if width and width > 0 and width != image.width:
+                target = (int(width), max(1, round(image.height * width / image.width)))
+            elif factor > 1:
+                target = (
+                    max(1, image.width // factor),
+                    max(1, image.height // factor),
+                )
+            else:
+                target = None
+            if target is not None:
+                if factor > 1 and image.width % factor == 0 and image.height % factor == 0:
+                    # Dokładny podział: reduce() uśrednia całe bloki i jest
+                    # kilkukrotnie szybszy od LANCZOS przy tym samym detalu.
+                    image = image.reduce(factor)
+                else:
+                    image = image.resize(target, image_module.LANCZOS)
+                if factor >= 2:
+                    image = image.filter(
+                        ImageFilter.UnsharpMask(radius=0.8, percent=40, threshold=2)
+                    )
+            photo = ImageTk.PhotoImage(image)
+        except Exception:
+            photo = None
+    if photo is None:
+        base = load_image(name)
+        if base is not None:
+            # Bez Pillowa i tak trzeba trafić w docelowy rozmiar — inaczej
+            # logo/wordmark wracają w pełnej rozdzielczości i rozwalają nagłówek.
+            shrink = factor
+            if width and width > 0:
+                shrink = max(1, round(base.width() / width))
+            photo = base.subsample(shrink, shrink) if shrink > 1 else base
+    _SCALED_IMAGES[key] = photo
+    return photo
 
 # --------------------------------------------------------------- balans ---
 
@@ -170,7 +580,7 @@ AVATAR_BG_FRAMES = 6
 OFFLINE_EFFICIENCY = 0.35
 OFFLINE_MAX_SECONDS = 2 * 3600
 
-TICK_MS = 80
+TICK_MS = 33
 AUTOSAVE_MS = 3000
 
 # --- złota moneta na arenie ------------------------------------------------
@@ -204,8 +614,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.8.0"
-BUILD_DATE = "2026-12-06"
+GAME_VERSION = "2.9.0"
+BUILD_DATE = "2026-12-08"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
@@ -1652,6 +2062,15 @@ PERKS: tuple[Perk, ...] = (
 )
 PERK_BY_ID = {perk.id: perk for perk in PERKS}
 
+# ikona medalika w wierszu sklepu prestiżu
+PERK_ICONS = {
+    "income": "coin",
+    "headstart": "arrow",
+    "clicks": "star",
+    "goldcoin": "hourglass",
+    "cheapworlds": "planet",
+}
+
 
 def perk_effect(perk_id: str, level: int) -> str:
     """Co daje dany poziom sklepu prestiżu - sklep pokazuje stan i podgląd."""
@@ -2454,6 +2873,11 @@ def lighten(color: str, amount: float) -> str:
     return mix(color, "#ffffff", amount)
 
 
+# Gotowa paleta migotania gwiazd: 32 odcienie zamiast liczenia mix() dla
+# każdej gwiazdy w każdej klatce.
+STAR_FILLS = tuple(mix("#0e1728", "#dfe8ff", index / 31) for index in range(32))
+
+
 # ------------------------------------------------------------- koszty ---
 
 
@@ -2938,6 +3362,58 @@ def save_state(state: GameState) -> None:
     # Postęp idzie na dysk przy każdym zapisie - inaczej plik ratunkowy zamarzał
     # na stanie z pierwszej sekundy sesji, bo ustawienia zwykle się nie zmieniają.
     write_progress(state)
+
+
+_SAVE_WORKER: threading.Thread | None = None
+
+
+def save_state_async(state: GameState) -> None:
+    """Autozapis poza wątkiem UI — dysk nie może zatrzymywać klatki.
+
+    JSON i zapis pliku potrafią trwać kilkadziesiąt milisekund (antywirus,
+    wolny dysk, rotacja kopii). Stan jest serializowany od razu na głównym
+    wątku, a pliki dostaje wątek w tle; gdy poprzedni zapis jeszcze trwa,
+    ten jest pomijany (kolejny przyjdzie za kilka sekund).
+    """
+    global _SAVE_WORKER
+    if _SAVE_WORKER is not None and _SAVE_WORKER.is_alive():
+        return
+    state.last_seen = time.time()
+    data: dict[str, object] = {
+        "version": GAME_VERSION,
+        "settings": dict(state.settings),
+    }
+    if UPDATE_NOTES:
+        data["notes"] = UPDATE_NOTES
+    if state.account:
+        data["account"] = dict(state.account)
+    save_payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    progress_payload = json.dumps(
+        state_to_dict(state), ensure_ascii=False, indent=2
+    ).encode("utf-8")
+
+    def worker() -> None:
+        global LAST_SAVED_BYTES, LAST_PROGRESS_BYTES
+        if save_payload != LAST_SAVED_BYTES:
+            try:
+                rotate_save_backup()
+            except OSError:
+                pass
+            try:
+                write_bytes_safe(SAVE_FILE, save_payload)
+                LAST_SAVED_BYTES = save_payload
+            except OSError:
+                pass  # brak zapisu nie powinien przewracac gry
+        if progress_payload != LAST_PROGRESS_BYTES:
+            try:
+                write_bytes_safe(PROGRESS_FILE, progress_payload)
+                LAST_PROGRESS_BYTES = progress_payload
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=worker, daemon=True, name="aurumfall-autosave")
+    _SAVE_WORKER = thread
+    thread.start()
 
 
 # ---------------------------------------------------------------- konta ---
@@ -3642,12 +4118,15 @@ class CoinButton(tk.Canvas):
         self._phase = 0.0
         self._pop = 0.0
         self._scale = 1.0
-        self._job: str | None = None
+        self._anim = animator_for(self)
+        self._key = f"coin:{id(self)}"
         self._ripples: list[dict] = []
         self._particles: list[dict] = []
         self._floats: list[dict] = []
         self._float_seq = 0
-        self._last_tick = time.perf_counter()
+        self._plate: tuple[int, float, float] | None = None
+        self._plate_item: int | None = None
+        self._plate_art: tk.PhotoImage | None = None
 
         self.bind("<Button-1>", self._handle_click)
         self.bind("<Return>", lambda _event: self._on_click(*self.center()))
@@ -3668,9 +4147,8 @@ class CoinButton(tk.Canvas):
         if enabled:
             self._ensure_running()
             return
-        if self._job is not None:
-            self.after_cancel(self._job)
-            self._job = None
+        if self._anim is not None:
+            self._anim.stop(self._key)
         self._phase = 0.0
         self._pop = 0.0
         self._scale = 1.0
@@ -3699,6 +4177,31 @@ class CoinButton(tk.Canvas):
         self.configure(width=size, height=size)
         self._draw()
 
+    def set_plate_background(
+        self, art: tk.PhotoImage | None, left: float, top: float
+    ) -> None:
+        """Tło płótna = dokładny wycinek płyty areny pod monetą.
+
+        Płaski kolor gradientu zostawiał widoczny kwadrat: płyta ma jeszcze
+        refleks i poświatę krawędzi, których wzór nie odtworzy. Obraz płyty
+        przesunięty o pozycję monety daje piksel w piksel to samo tło.
+        """
+        key = (id(art), round(left), round(top))
+        if key == self._plate:
+            return
+        self._plate = key
+        if art is None:
+            return
+        self._plate_art = art
+        if self._plate_item is None:
+            self._plate_item = self.create_image(
+                -round(left), -round(top), image=art, anchor="nw", tags="plate"
+            )
+            self.tag_lower(self._plate_item)
+            return
+        self.itemconfigure(self._plate_item, image=art)
+        self.coords(self._plate_item, -round(left), -round(top))
+
     # --- wejście ---
 
     def _handle_click(self, event: tk.Event) -> None:
@@ -3706,37 +4209,37 @@ class CoinButton(tk.Canvas):
         self._on_click(event.x, event.y)
 
     def _ensure_running(self) -> None:
-        if self._job is None:
-            self._last_tick = time.perf_counter()
-            self._job = self.after(33, self._tick)
+        """Wpisuje monetę do wspólnego zegara (jeden wpis, nigdy dwie pętle)."""
+        anim = self._anim
+        if anim is None or not self.winfo_exists():
+            return
+        anim.track(self._key, self._step, every_ms=FRAME_MS, owner=self, tag="coin")
 
     # --- animacja ---
 
-    def _tick(self) -> None:
-        """Jeden ticker 30 fps. Skalowanie przez canvas.scale zamiast kasowania
-        i rysowania ~50 elementów w każdej klatce."""
-        self._job = None
+    def _step(self, dt: float) -> bool:
+        """Jedna klatka monety. Skalowanie przez canvas.scale zamiast kasowania
+        i rysowania ~50 elementów; dt w sekundach trzyma tempo przy spadkach FPS."""
         if not self.winfo_exists():
-            return
-        now = time.perf_counter()
-        # dt w jednostkach dawnej klatki 45 ms — stałe animacji zostają te same
-        dt = min(3.0, max(0.15, (now - self._last_tick) / 0.045))
-        self._last_tick = now
+            return False
+        # jednostki dawnej klatki 45 ms — stałe animacji zostały te same
+        k = min(3.0, max(0.15, dt / 0.045))
         if self._animations:
-            self._phase += 0.045 * dt
+            self._phase += 0.045 * k
             if self._pop > 0.0:
-                self._pop = max(0.0, self._pop - 0.09 * dt)
+                self._pop = max(0.0, self._pop - 0.09 * k)
             scale = 1.0 + 0.015 * math.sin(self._phase * 2.4) - 0.075 * self._pop
-            if abs(scale - self._scale) > 0.0015:
+            # próg 0,4 px: skala zmienia się rzadziej, a oko nie widzi różnicy;
+            # każdy `scale` odrysowuje całą monetę (41 elementów)
+            if abs(scale - self._scale) > 0.004:
                 cx, cy = self.center()
                 factor = scale / self._scale
                 self.scale("coin", cx, cy, factor, factor)
                 self._scale = scale
-        self._update_ripples(dt)
-        self._update_particles(dt)
-        self._update_floats(dt)
-        if self._animations or self._ripples or self._particles or self._floats:
-            self._job = self.after(33, self._tick)
+        self._update_ripples(k)
+        self._update_particles(k)
+        self._update_floats(k)
+        return bool(self._animations or self._ripples or self._particles or self._floats)
 
     def pop(self) -> None:
         self._pop = 1.0
@@ -3836,7 +4339,10 @@ class CoinButton(tk.Canvas):
         grawer, refleksy i gwiazda z embossem. Wszystko na jednym tagu "coin"."""
         self.delete("coin")
         cx, cy = self.center()
-        r = self._size * 0.37 * self._scale
+        # rysunek zawsze w skali 1.0: puls to jedna transformacja od tego stanu,
+        # więc błąd zaokrągleń nie kumuluje się i moneta nie zmienia rozmiaru
+        self._scale = 1.0
+        r = self._size * 0.37
         world = self._world
         tag = "coin"
 
@@ -3945,11 +4451,11 @@ class CoinButton(tk.Canvas):
         group = f"float-{self._float_seq}"
         self.create_text(
             x + 1, y + 2, text=text, fill="#05080f",
-            font=(FONT, 15, "bold"), tags=("float", group),
+            font=ui_font(15, "bold"), tags=("float", group),
         )
         self.create_text(
             x, y, text=text, fill=color,
-            font=(FONT, 15, "bold"), tags=("float", group),
+            font=ui_font(15, "bold"), tags=("float", group),
         )
         self._floats.append({"group": group, "life": 1.0})
         self._ensure_running()
@@ -4029,10 +4535,11 @@ class GoldSlider(tk.Canvas):
         bg: str = PANEL,
         width: int = 232,
     ) -> None:
+        self._design_width = max(80, int(width))
         super().__init__(
             parent,
-            width=width,
-            height=32,
+            width=self._design_width,
+            height=self._height_px(),
             bg=bg,
             highlightthickness=0,
             bd=0,
@@ -4040,9 +4547,9 @@ class GoldSlider(tk.Canvas):
             takefocus=1,
         )
         self._value = max(0, min(100, int(value)))
-        # 16 px marginesu z każdej strony: gałka z poświatą (r=15) mieści się przy 0% i 100%
-        self._pad = 16
-        self._span = max(1, width - 2 * self._pad)
+        # margines na poświatę gałki (16 px przy 100%) rośnie razem ze skalą UI
+        self._pad = max(6, round(16 * UI_SCALE))
+        self._span = max(1, self._design_width - 2 * self._pad)
         self._on_move = on_move
         self._on_commit = on_commit
         self._dragging = False
@@ -4066,6 +4573,26 @@ class GoldSlider(tk.Canvas):
             self.bind(keys, lambda _e, s=step: self._nudge(s))
         self.bind("<Home>", lambda _e: self._key_to(0))
         self.bind("<End>", lambda _e: self._key_to(100))
+        self.bind("<Configure>", self._on_resize)
+        self._draw()
+
+    def _on_resize(self, event: tk.Event) -> None:
+        """Karta ustawień rozciąga suwak — tor liczy się od nowej szerokości."""
+        span = max(1, int(event.width) - 2 * self._pad)
+        if span != self._span:
+            self._span = span
+            self._draw()
+
+    def _height_px(self) -> int:
+        return max(18, round(32 * UI_SCALE))
+
+    def apply_ui_scale(self) -> None:
+        """Nowa skala UI: tor i gałka rosną razem z tekstem wokół."""
+        self._pad = max(6, round(16 * UI_SCALE))
+        self.configure(height=self._height_px())
+        width = self.winfo_width()
+        if width > 1:
+            self._span = max(1, width - 2 * self._pad)
         self._draw()
 
     def _flag(self, name: str, value: bool) -> None:
@@ -4087,44 +4614,58 @@ class GoldSlider(tk.Canvas):
         return int(round(max(0.0, min(1.0, (x - self._pad) / self._span)) * 100))
 
     def _draw(self) -> None:
-        """Złoty tor z połyskiem i gałka z poświatą, cieniem i refleksem."""
+        """Złoty tor z połyskiem i gałka z poświatą — wszystko w pikselach skali UI."""
         self.delete("all")
-        middle = 17
+        s = UI_SCALE
+
+        def px(value: float, low: int = 1) -> int:
+            """Miara projektowa w pikselach skali UI (z dolnym ograniczeniem)."""
+            return max(low, round(value * s))
+
+        middle = px(17, 9)
+        track = px(8, 3)
         knob = self._knob_x()
         start = self._pad
         end = self._pad + self._span
         lit = self._hover or self._dragging or self._focus
         # rowek ma cień pod spodem, żeby tor nie zlewał się z panelem
-        self.create_line(start, middle + 1, end, middle + 1, fill="#080e1a", width=8, capstyle="round")
-        self.create_line(start, middle, end, middle, fill=LINE, width=8, capstyle="round")
+        self.create_line(start, middle + 1, end, middle + 1, fill="#080e1a", width=track, capstyle="round")
+        self.create_line(start, middle, end, middle, fill=LINE, width=track, capstyle="round")
         if knob > start + 1:
-            self.create_line(start, middle, knob, middle, fill=GOLD, width=8, capstyle="round")
+            self.create_line(start, middle, knob, middle, fill=GOLD, width=track, capstyle="round")
             self.create_line(
-                start, middle - 2, knob, middle - 2,
-                fill=lighten(GOLD, 0.38), width=2, capstyle="round",
+                start, middle - px(2), knob, middle - px(2),
+                fill=lighten(GOLD, 0.38), width=px(2), capstyle="round",
             )
         # dwie poświata pod gałką zapalają się po najechaniu i podczas przeciągania
         if lit:
             self.create_oval(
-                knob - 15, middle - 15, knob + 15, middle + 15,
+                knob - px(15), middle - px(15), knob + px(15), middle + px(15),
                 outline=mix(PANEL, GOLD, 0.20), width=1,
             )
             self.create_oval(
-                knob - 13, middle - 13, knob + 13, middle + 13,
+                knob - px(13), middle - px(13), knob + px(13), middle + px(13),
                 outline=mix(PANEL, GOLD, 0.38), width=1,
             )
         self.create_oval(
-            knob - 12, middle - 12, knob + 12, middle + 12,
+            knob - px(12), middle - px(12), knob + px(12), middle + px(12),
             outline=mix(CHIP_BG, GOLD, 0.30), width=1,
         )
-        self.create_oval(knob - 10, middle - 8, knob + 10, middle + 12, fill="#05080f", outline="")
-        self.create_oval(knob - 9, middle - 10, knob + 9, middle + 8, fill=CHIP_BG, outline="")
         self.create_oval(
-            knob - 8, middle - 9, knob + 8, middle + 7,
-            fill=GOLD_SOFT, outline=lighten(GOLD, 0.45) if self._focus else GOLD, width=2,
+            knob - px(10), middle - px(8), knob + px(10), middle + px(12),
+            fill="#05080f", outline="",
         )
         self.create_oval(
-            knob - 5, middle - 7, knob + 1, middle - 2,
+            knob - px(9), middle - px(10), knob + px(9), middle + px(8),
+            fill=CHIP_BG, outline="",
+        )
+        self.create_oval(
+            knob - px(8), middle - px(9), knob + px(8), middle + px(7),
+            fill=GOLD_SOFT, outline=lighten(GOLD, 0.45) if self._focus else GOLD,
+            width=px(2),
+        )
+        self.create_oval(
+            knob - px(5), middle - px(7), knob + px(1), middle - px(2),
             fill=mix(GOLD_SOFT, "#ffffff", 0.85 if lit else 0.70), outline="",
         )
 
@@ -4187,7 +4728,7 @@ class BadgePill(tk.Frame):
         tk.Label(
             self,
             text=f"{glyph} {name}",
-            font=(FONT, 7 if compact else 9, "bold"),
+            font=ui_font(7 if compact else 9, "bold"),
             fg=color,
             bg=fill,
             padx=6 if compact else 9,
@@ -4230,10 +4771,10 @@ class ScrollFrame(tk.Frame):
     def __init__(self, parent: tk.Misc, bg: str = PANEL) -> None:
         super().__init__(parent, bg=bg)
         self.canvas = tk.Canvas(self, bg=bg, highlightthickness=0, bd=0)
-        self.scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.scrollbar = SlimScrollbar(self, command=self.canvas.yview, bg=bg)
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.scrollbar.pack(side="right", fill="y", padx=(4, 0))
+        self.scrollbar.pack(side="right", fill="y", padx=(6, 2), pady=(2, 2))
 
         self.inner = tk.Frame(self.canvas, bg=bg)
         self.inner.grid_columnconfigure(0, weight=1)
@@ -4241,6 +4782,8 @@ class ScrollFrame(tk.Frame):
         self.inner.bind("<Configure>", self._sync_scrollregion)
         self.canvas.bind("<Configure>", self._sync_width)
         self._wheel_acc = 0.0
+        self._scroll_job: str | None = None
+        self._width_job: str | None = None
         # znacznik dla jednego globalnego handlera kółka: żadnych bind_all
         # na każdą ramkę (kosmetyki dokładały kolejny przy każdym otwarciu)
         self._scroll_owner = self
@@ -4252,15 +4795,39 @@ class ScrollFrame(tk.Frame):
             self.bind_all("<MouseWheel>", _dispatch_wheel, add="+")
 
     def _sync_scrollregion(self, _event: tk.Event | None = None) -> None:
-        self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        # przy budowie zakładki Configure leci wielokrotnie — jeden bbox na cykl
+        if self._scroll_job is None:
+            self._scroll_job = self.after_idle(self._apply_scrollregion)
+
+    def _apply_scrollregion(self) -> None:
+        self._scroll_job = None
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            pass
 
     def _sync_width(self, event: tk.Event) -> None:
-        self.canvas.itemconfigure(self._window, width=event.width)
+        if self._width_job is not None:
+            return
+        width = event.width
+        self._width_job = self.after_idle(lambda: self._apply_width(width))
+
+    def _apply_width(self, width: int) -> None:
+        self._width_job = None
+        try:
+            self.canvas.itemconfigure(self._window, width=width)
+        except tk.TclError:  # pragma: no cover
+            pass
 
 # ------------------------------------------------------- wiersz sklepu ---
 
 
-def set_text(label: tk.Label, text: str) -> None:
+def set_text(label: tk.Misc, text: str) -> None:
+    """Tekst etykiety albo przycisku na Canvasie (ma własne `set_text`)."""
+    setter = getattr(label, "set_text", None)
+    if callable(setter):
+        setter(text)
+        return
     if label.cget("text") != text:
         label.configure(text=text)
 
@@ -4358,8 +4925,11 @@ class BuyButton(tk.Canvas):
         self._hover_target = 0.0
         self._press = 0.0
         self._flash = 0.0
-        self._job: str | None = None
-        self._font = tkfont.Font(family=FONT, size=11, weight="bold")
+        self._anim = animator_for(self)
+        self._key = f"button:{id(self)}"
+        self._font = tkfont.Font(
+            family=FONT, size=max(6, int(round(11 * UI_SCALE))), weight="bold"
+        )
         self._width = 104
 
         self.bind("<Button-1>", self._click)
@@ -4394,11 +4964,18 @@ class BuyButton(tk.Canvas):
         self._draw()
 
     def _apply_width(self) -> None:
-        width = max(96, self._font.measure(self._text) + 40)
+        width = max(int(round(96 * UI_SCALE)), self._font.measure(self._text) + int(round(40 * UI_SCALE)))
         if width == self._width:
             return
         self._width = width
         self.configure(width=width, height=self.HEIGHT)
+
+    def apply_ui_scale(self) -> None:
+        """Przelicza font i szerokość przycisku po zmianie skali."""
+        self._font.configure(size=max(6, int(round(11 * UI_SCALE))))
+        self._width = 0
+        self._apply_width()
+        self._draw()
 
     # --- zdarzenia ---
 
@@ -4420,14 +4997,16 @@ class BuyButton(tk.Canvas):
     # --- animacja ---
 
     def _ensure(self) -> None:
-        if self._job is None and self.winfo_exists():
-            self._job = self.after(16, self._tick)
+        anim = self._anim
+        if anim is not None and self.winfo_exists():
+            anim.track(self._key, self._step, every_ms=FRAME_MS, owner=self, tag="button")
 
-    def _tick(self) -> None:
-        self._job = None
+    def _step(self, dt: float) -> bool:
+        """Wygaszenie podświetlenia, wciśnięcia i błysku; dt w sekundach."""
         if not self.winfo_exists():
-            return
+            return False
         changed = False
+        # prędkości z oryginału były „na klatkę 16 ms” — przeliczone na czas
         for attr, target, speed in (
             ("_hover", self._hover_target, 0.28),
             ("_press", 0.0, 0.35),
@@ -4439,12 +5018,16 @@ class BuyButton(tk.Canvas):
                     setattr(self, attr, target)
                     changed = True
                 continue
-            setattr(self, attr, value + (target - value) * speed)
+            setattr(self, attr, value + (target - value) * (1.0 - (1.0 - speed) ** (dt / FRAME_S)))
             changed = True
         if changed:
             self._draw()
-        if self._hover > 0.01 or self._press > 0.01 or self._flash > 0.01 or self._hover_target > 0.0:
-            self._job = self.after(16, self._tick)
+        return (
+            self._hover > 0.01
+            or self._press > 0.01
+            or self._flash > 0.01
+            or self._hover_target > 0.0
+        )
 
     # --- rysowanie ---
 
@@ -4504,502 +5087,6 @@ class BuyButton(tk.Canvas):
         )
 
 
-class UpgradeRow(tk.Frame):
-    def __init__(self, parent: tk.Misc, app: "ClickerApp", upgrade: Upgrade) -> None:
-        super().__init__(
-            parent, bg=ROW_BG, highlightthickness=1, highlightbackground=LINE, cursor="hand2"
-        )
-        self.app = app
-        self.upgrade = upgrade
-        self._hover = False
-        self._ready = False
-        self._chip_shown = False
-        self._pulse = 0.0
-        self._pulse_job: str | None = None
-
-        self.grid_columnconfigure(2, weight=1)
-
-        glyph, color = upgrade_badge(upgrade)
-        self._badge_color = color
-        self._badge_glyph = glyph
-
-        self.accent = tk.Frame(self, bg=LINE, width=4)
-        self.accent.grid(row=0, column=0, rowspan=2, sticky="ns")
-
-        self.badge = IconBadge(self, 34, glyph, color, ROW_BG)
-        self.badge.grid(row=0, column=1, rowspan=2, padx=(12, 12), pady=10)
-
-        top = tk.Frame(self, bg=ROW_BG)
-        top.grid(row=0, column=2, sticky="w", pady=(10, 0))
-
-        self.name_label = tk.Label(
-            top, text=loc(upgrade.name, upgrade.en), font=(FONT, 11, "bold"), fg=TEXT, bg=ROW_BG
-        )
-        self.name_label.pack(side="left")
-
-        self.level_label = tk.Label(
-            top, text="", font=(FONT, 8, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=7, pady=1
-        )
-
-        self.desc_label = tk.Label(
-            self, text=loc(upgrade.desc, upgrade.en_desc), font=(FONT, 9), fg=MUTED, bg=ROW_BG, anchor="w"
-        )
-        self.desc_label.grid(row=1, column=2, sticky="w", pady=(1, 10))
-
-        self.buy = BuyButton(self, "0", self._on_click, bg=ROW_BG)
-        self.buy.grid(row=0, column=3, rowspan=2, padx=(12, 12))
-
-        self._parts = (self, top, self.name_label, self.desc_label)
-        for widget in (
-            self,
-            top,
-            self.name_label,
-            self.desc_label,
-            self.badge,
-            self.level_label,
-            self.accent,
-        ):
-            widget.bind("<Button-1>", self._on_click)
-            widget.bind("<Enter>", self._on_enter)
-            widget.bind("<Leave>", self._on_leave)
-
-    def refresh(self, level: int, cost: int, ready: bool, count: int) -> None:
-        if level > 0:
-            set_text(self.level_label, tr(f"poziom {level}", f"level {level}"))
-            if not self._chip_shown:
-                self.level_label.pack(side="left", padx=(8, 0))
-                self._chip_shown = True
-        elif self._chip_shown:
-            self.level_label.pack_forget()
-            self._chip_shown = False
-
-        if level and self.upgrade.cps:
-            suffix = tr(
-                f"   ·   teraz +{fmt(self.upgrade.cps * level)} / s",
-                f"   ·   now +{fmt(self.upgrade.cps * level)} / s",
-            )
-        elif level and self.upgrade.click:
-            suffix = tr(
-                f"   ·   teraz +{fmt(self.upgrade.click * level)} za klik",
-                f"   ·   now +{fmt(self.upgrade.click * level)} per click",
-            )
-        else:
-            suffix = ""
-        set_text(self.desc_label, loc(self.upgrade.desc, self.upgrade.en_desc) + suffix)
-
-        prefix = f"×{count}  ·  " if count > 1 else ""
-        self.buy.set_text(f"{prefix}{fmt(cost)}")
-        self.buy.set_ready(ready)
-
-        if ready != self._ready:
-            self._ready = ready
-            self._apply_colors()
-
-    def _apply_colors(self) -> None:
-        if self._ready:
-            background = ROW_HOVER if self._hover else ROW_READY
-        else:
-            background = ROW_HOVER if self._hover else ROW_BG
-        if self._pulse > 0.001:
-            background = mix(background, "#ffffff", 0.07 * self._pulse)
-
-        for widget in self._parts:
-            widget.configure(bg=background)
-
-        border = mix(self._badge_color, background, 0.55) if self._ready else LINE
-        accent = self._badge_color if self._ready else LINE
-        if self._pulse > 0.001:
-            border = mix(border, GOLD_SOFT, 0.75 * self._pulse)
-            accent = mix(accent, GOLD_SOFT, 0.8 * self._pulse)
-
-        self.badge.set_style(background, self._badge_color if self._ready else MUTED)
-        self.accent.configure(bg=accent)
-        self.buy.set_background(background)
-        self.name_label.configure(fg=TEXT if self._ready else TEXT_DIM)
-        self.configure(highlightbackground=border)
-
-    def pulse(self) -> None:
-        """Krótkie rozjaśnienie wiersza po zakupie."""
-        self._pulse = 1.0
-        self._apply_colors()
-        if self._pulse_job is None and self.winfo_exists():
-            self._pulse_job = self.after(16, self._tick_pulse)
-
-    def _tick_pulse(self) -> None:
-        self._pulse_job = None
-        if not self.winfo_exists():
-            return
-        self._pulse = max(0.0, self._pulse - 0.07)
-        self._apply_colors()
-        if self._pulse > 0.0:
-            self._pulse_job = self.after(16, self._tick_pulse)
-
-    def _on_click(self, _event: tk.Event | None = None) -> None:
-        self.app.buy_upgrade(self.upgrade.id)
-
-    def _on_enter(self, _event: tk.Event) -> None:
-        if not self._hover:
-            self._hover = True
-            self._apply_colors()
-
-    def _on_leave(self, _event: tk.Event) -> None:
-        self.after(10, self._check_hover)
-
-    def _check_hover(self) -> None:
-        if not self.winfo_exists():
-            return
-        widget = self.winfo_containing(*self.winfo_pointerxy())
-        inside = False
-        while widget is not None:
-            if widget is self:
-                inside = True
-                break
-            widget = getattr(widget, "master", None)
-        if not inside and self._hover:
-            self._hover = False
-            self._apply_colors()
-
-
-class AchievementRow(tk.Frame):
-    def __init__(self, parent: tk.Misc, achievement: Achievement) -> None:
-        super().__init__(parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-        self._unlocked: bool | None = None
-
-        self.mark = tk.Label(self, text="✕", font=(FONT, 11, "bold"), fg=MUTED, bg=PANEL, width=2)
-        self.mark.grid(row=0, column=0, rowspan=2, padx=(10, 4), pady=8)
-
-        self.name = tk.Label(
-            self, text=loc(achievement.name, achievement.en),
-            font=(FONT, 10, "bold"), fg=TEXT_DIM, bg=PANEL, anchor="w"
-        )
-        self.name.grid(row=0, column=1, sticky="w", padx=(0, 10), pady=(9, 0))
-
-        self.desc = tk.Label(
-            self, text=loc(achievement.desc, achievement.en_desc),
-            font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
-        )
-        self.desc.grid(row=1, column=1, sticky="w", padx=(0, 10), pady=(1, 9))
-
-        self.bonus = tk.Label(self, text="+2%", font=(FONT, 9, "bold"), fg=MUTED, bg=PANEL)
-        self.bonus.grid(row=0, column=2, rowspan=2, padx=(0, 12))
-
-        self.grid_columnconfigure(1, weight=1)
-
-    def refresh(self, unlocked: bool) -> None:
-        if unlocked == self._unlocked:
-            return
-        self._unlocked = unlocked
-        if unlocked:
-            self.configure(highlightbackground="#3b4f7a")
-            self.mark.configure(text="✓", fg=GOLD)
-            self.name.configure(fg=TEXT)
-            self.bonus.configure(fg=GOLD_SOFT)
-        else:
-            self.configure(highlightbackground=LINE)
-            self.mark.configure(text="✕", fg=MUTED)
-            self.name.configure(fg=TEXT_DIM)
-            self.bonus.configure(fg=MUTED)
-
-
-class WorldRow(tk.Frame):
-    """Karta planety: duża grafika, stan odblokowania i animacja kupna."""
-
-    def __init__(self, parent: tk.Misc, app: "ClickerApp", world: World) -> None:
-        super().__init__(
-            parent, bg=CARD, highlightthickness=1, highlightbackground=LINE, cursor="hand2"
-        )
-        self.app = app
-        self.world = world
-        self._owned = False
-        self._active = False
-        self._locked = True
-        self._pulse_job: str | None = None
-        self._hover_job: str | None = None
-        self._leave_job: str | None = None
-        self._hover_t = 0.0
-        self._hover_target = 0.0
-        # chłodny granat + złoto: kolor planety w tle dawał oliwkowy brud
-        self._hover_border = mix(LINE, GOLD, 0.85)
-        self._hover_bg = "#1b2a45"
-        # tło miniatury takie samo jak karty — inaczej widać jasny kwadrat
-        self._hover_thumb = "#1b2a45"
-        self._hover_chip = mix(CHIP_BG, GOLD, 0.28)
-        self._desc_base = MUTED
-
-        self.grid_columnconfigure(2, weight=1)
-
-        self.stripe = tk.Frame(self, bg=world.shine, width=3)
-        self.stripe.grid(row=0, column=0, rowspan=3, sticky="ns")
-
-        art = load_image(f"planet_{world.id}.png", cache=False)
-        self._art = art.subsample(4) if art is not None else None
-        self.thumb = tk.Label(self, bg=CARD, bd=0, highlightthickness=0)
-        if self._art is not None:
-            self.thumb.configure(image=self._art)
-        self.thumb.grid(row=0, column=1, rowspan=3, padx=(12, 16), pady=12)
-
-        self._top = tk.Frame(self, bg=CARD)
-        self._top.grid(row=0, column=2, sticky="w", pady=(12, 0))
-
-        self.name = tk.Label(
-            self._top, text=loc(world.name, world.en), font=(FONT, 11, "bold"), fg=TEXT_DIM, bg=CARD
-        )
-        self.name.pack(side="left")
-
-        self.mult = tk.Label(
-            self._top, text=f"×{fmt(world.multiplier)}", font=(FONT, 8, "bold"),
-            fg=GOLD_SOFT, bg=CHIP_BG, padx=7, pady=1,
-        )
-        self.mult.pack(side="left", padx=(8, 0))
-
-        self.desc = tk.Label(
-            self, text=loc(world.desc, world.en_desc), font=(FONT, 8), fg=MUTED, bg=CARD, anchor="w"
-        )
-        self.desc.grid(row=1, column=2, sticky="w", pady=(1, 0))
-
-        self.state = tk.Label(
-            self, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CHIP_BG,
-            anchor="w", padx=7, pady=1,
-        )
-        self.state.grid(row=2, column=2, sticky="w", pady=(3, 12))
-
-        self.buy = BuyButton(self, "0", self._on_click, bg=CARD)
-        self.buy.grid(row=0, column=3, rowspan=3, padx=(10, 12), pady=10)
-
-        for widget in (self, self.thumb, self._top, self.name, self.desc, self.state, self.mult):
-            widget.bind("<Button-1>", self._on_click)
-            widget.bind("<Enter>", self._hover_on)
-            widget.bind("<Leave>", self._hover_off)
-
-    # --- wygląd karty ---
-
-    def _paint(
-        self, bg: str, thumb_bg: str | None = None, chip_bg: str | None = None,
-        update_buy: bool = True,
-    ) -> None:
-        self.configure(bg=bg)
-        self._top.configure(bg=bg)
-        for widget in (self.name, self.desc):
-            widget.configure(bg=bg)
-        self.thumb.configure(bg=thumb_bg or bg)
-        self.mult.configure(bg=chip_bg or CHIP_BG)
-        if update_buy:
-            self.buy.set_background(bg)
-
-    def _apply_hover(self, final: bool = False) -> None:
-        """Miękkie przejście: tło karty, poświata planety, chip, ramka i pasek."""
-        t = max(0.0, min(1.0, self._hover_t))
-        self._paint(
-            mix(CARD, self._hover_bg, t),
-            mix(CARD, self._hover_thumb, t),
-            mix(CHIP_BG, self._hover_chip, t),
-            update_buy=final or t <= 0.0,
-        )
-        if self._active:
-            self.configure(highlightbackground=GOLD)
-        else:
-            self.configure(highlightbackground=mix(LINE, self._hover_border, t))
-        if not self._owned:
-            self.name.configure(fg=mix(TEXT_DIM, TEXT, t))
-        desc_lit = mix(self._desc_base, TEXT, 0.55)
-        self.desc.configure(fg=mix(self._desc_base, desc_lit, t))
-        self.stripe.configure(bg=mix(self.world.shine, "#ffffff", 0.45 * t))
-
-    def _hover_step(self) -> None:
-        self._hover_job = None
-        if not self.winfo_exists():
-            return
-        delta = self._hover_target - self._hover_t
-        if abs(delta) <= 0.02:
-            self._hover_t = self._hover_target
-            self._apply_hover(final=True)
-            return
-        self._hover_t += delta * 0.30
-        self._apply_hover()
-        self._hover_job = self.after(20, self._hover_step)
-
-    def _start_hover(self, target: float) -> None:
-        if (
-            abs(self._hover_target - target) < 0.01
-            and self._hover_job is None
-            and abs(self._hover_t - target) < 0.01
-        ):
-            return
-        self._hover_target = target
-        if not self.app.state.settings.get("animations", True):
-            self._hover_t = target
-            self._apply_hover(final=True)
-            return
-        if self._hover_job is None:
-            self._hover_job = self.after(16, self._hover_step)
-
-    def _pointer_inside(self) -> bool:
-        """Czy kursor jest jeszcze na karcie albo jej dzieciach."""
-        try:
-            widget = self.winfo_containing(
-                self.winfo_pointerx(), self.winfo_pointery()
-            )
-        except (tk.TclError, KeyError):
-            return False
-        while widget is not None:
-            if widget is self:
-                return True
-            widget = getattr(widget, "master", None)
-        return False
-
-    def _hover_on(self, _event: tk.Event | None = None) -> None:
-        """Najechanie: karta rozświetla się na kolor planety."""
-        if self._active:
-            return
-        if self._leave_job is not None:
-            self.after_cancel(self._leave_job)
-            self._leave_job = None
-        self._start_hover(1.0)
-
-    def _hover_off(self, _event: tk.Event | None = None) -> None:
-        if self._active or self._leave_job is not None:
-            return
-        # krótka zwłoka: przejście label -> przycisk nie może migać
-        self._leave_job = self.after(35, self._check_leave)
-
-    def _check_leave(self) -> None:
-        self._leave_job = None
-        if not self.winfo_exists() or self._pointer_inside():
-            return
-        self._start_hover(0.0)
-
-    def pulse(self, step: int = 0) -> None:
-        """Poświata karty po kupnie planety."""
-        self._pulse_job = None
-        if step == 0 and self._hover_job is not None:
-            self.after_cancel(self._hover_job)
-            self._hover_job = None
-        if not self.winfo_exists():
-            return
-        if step == 0:
-            self.configure(highlightbackground=GOLD_SOFT, highlightthickness=2)
-        if step < 6:
-            self._paint(CARD_HOVER if step % 2 == 0 else CARD)
-            self._pulse_job = self.after(70, lambda: self.pulse(step + 1))
-            return
-        self.configure(highlightthickness=1)
-        self._apply_hover(final=True)
-
-    def _restore_border(self) -> None:
-        self.configure(highlightbackground=GOLD if self._active else LINE)
-
-    def refresh(self, owned: bool, active: bool, coins: float, prestige: int) -> None:
-        was_owned = self._owned
-        self._owned = owned
-        self._active = active
-        locked = not owned and prestige < self.world.rebirths
-        self._locked = locked
-        price = self.app.state.world_price(self.world)
-
-        if active or owned:
-            self.name.configure(fg=TEXT)
-            self.mult.configure(fg=GOLD_SOFT)
-            set_text(
-                self.state,
-                tr("Aktywna planeta", "Active planet") if active else tr("Odblokowana", "Unlocked"),
-            )
-            self.state.configure(fg=GOLD_SOFT if active else MUTED)
-            self.configure(highlightbackground=GOLD if active else LINE)
-            self.buy.set_text(tr("Aktywny", "Active") if active else tr("Wybierz", "Select"))
-            self.buy.set_ready(active)
-        else:
-            self._restore_border()
-            self.name.configure(fg=TEXT_DIM)
-            self.mult.configure(fg=MUTED)
-            set_text(
-                self.state,
-                tr("Gotowa do kupna", "Ready to buy")
-                if coins >= price
-                else tr("Za mało monet", "Not enough coins"),
-            )
-            self.state.configure(fg=GOLD_SOFT if (not locked and coins >= price) else MUTED)
-            self.buy.set_text(tr("Zamknięta", "Locked") if locked else fmt(price))
-            self.buy.set_ready(not locked and coins >= price)
-
-        if locked:
-            # świat zamknięty na punkty prestiżu - cena schowana, widać próg
-            self._desc_base = GOLD_SOFT
-            self.desc.configure(
-                text=tr(
-                    f"Wymaga {self.world.rebirths} pkt prestiżu (masz {prestige})",
-                    f"Requires {self.world.rebirths} rebirth points (you have {prestige})",
-                ),
-                fg=GOLD_SOFT,
-            )
-        else:
-            self._desc_base = MUTED
-            self.desc.configure(text=loc(self.world.desc, self.world.en_desc), fg=MUTED)
-
-        if self._hover_t > 0.001:
-            self._apply_hover()
-
-        if owned and not was_owned and self.app.state.settings.get("animations", True):
-            self.pulse()
-
-    def _on_click(self, _event: tk.Event | None = None) -> None:
-        self.app.select_world(self.world.id)
-
-
-class QuestRow(tk.Frame):
-    def __init__(self, parent: tk.Misc, quest: Quest) -> None:
-        super().__init__(parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-        self.quest = quest
-        self._done: bool | None = None
-
-        self.mark = tk.Label(self, text="✕", font=(FONT, 11, "bold"), fg=MUTED, bg=PANEL, width=2)
-        self.mark.grid(row=0, column=0, rowspan=3, padx=(10, 4), pady=8)
-
-        self.name = tk.Label(
-            self, text=loc(quest.name, quest.en), font=(FONT, 10, "bold"), fg=TEXT_DIM, bg=PANEL, anchor="w"
-        )
-        self.name.grid(row=0, column=1, sticky="w", padx=(0, 10), pady=(9, 0))
-
-        self.desc = tk.Label(
-            self, text=loc(quest.desc, quest.en_desc), font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
-        )
-        self.desc.grid(row=1, column=1, sticky="w", padx=(0, 10))
-
-        self.progress = tk.Label(self, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=PANEL, anchor="w")
-        self.progress.grid(row=2, column=1, sticky="w", padx=(0, 10), pady=(1, 8))
-
-        self.reward = tk.Label(
-            self, text=f"+{fmt(quest.reward)}", font=(FONT, 9, "bold"), fg=MUTED, bg=PANEL
-        )
-        self.reward.grid(row=0, column=2, rowspan=3, padx=(0, 12))
-
-        self.grid_columnconfigure(1, weight=1)
-
-    def refresh(self, done: bool, current: float, target: float) -> None:
-        if done:
-            set_text(self.progress, tr("Ukończony", "Completed"))
-        else:
-            ratio = 0 if target <= 0 else min(1.0, current / target)
-            set_text(self.progress, f"{fmt(min(current, target))} / {fmt(target)}  ·  {int(ratio * 100)}%")
-
-        if done == self._done:
-            return
-        self._done = done
-        if done:
-            self.configure(highlightbackground="#3b4f7a")
-            self.mark.configure(text="✓", fg=GOLD)
-            self.name.configure(fg=TEXT)
-            self.desc.configure(fg=TEXT_DIM)
-            self.progress.configure(fg=GOLD_SOFT)
-            self.reward.configure(fg=MUTED)
-        else:
-            self.configure(highlightbackground=LINE)
-            self.mark.configure(text="✕", fg=MUTED)
-            self.name.configure(fg=TEXT_DIM)
-            self.desc.configure(fg=MUTED)
-            self.progress.configure(fg=MUTED)
-            self.reward.configure(fg=GOLD)
-
-
 # ----------------------------------------------------------- aplikacja ---
 
 
@@ -5020,7 +5107,8 @@ class GoldenCoin(tk.Canvas):
         )
         self._command = command
         self._phase = 0.0
-        self._job: str | None = None
+        self._anim = animator_for(self)
+        self._key = f"golden:{id(self)}"
         self._glint: int | None = None
         self._draw()
         self.bind("<Button-1>", lambda _event: self._command())
@@ -5083,40 +5171,38 @@ class GoldenCoin(tk.Canvas):
         return star_points(glint_x, glint_y, glint, glint * 0.25, 4)
 
     def start(self) -> None:
-        self._stop_job()
-        self._pulse()
+        """Początek życia: czysty canvas, świeży rysunek, jeden wpis w zegarze."""
+        self.stop()
+        anim = self._anim
+        if anim is None or not self.winfo_exists():
+            return
+        self._phase = 0.0
+        self._draw()
+        anim.track(self._key, self._step, every_ms=33, owner=self, tag="golden")
 
-    def _pulse(self) -> None:
-        self._job = None
+    def _step(self, dt: float) -> bool:
         if not self.winfo_exists():
-            return  # okno przebudowane w trakcie animacji - nic już nie rysujemy
+            return False
         # 30 fps: przesuwamy tylko błysk (jedno coords), moneta rysowana raz
-        self._phase += 0.138
+        self._phase += 0.138 * min(3.0, max(0.2, dt / 0.033))
         try:
             if self._glint is None:
                 self._draw()
             else:
                 self.coords(self._glint, *self._glint_points())
         except tk.TclError:
-            try:
-                self._draw()
-            except tk.TclError:  # pragma: no cover - okno zamknięte
-                return
-        try:
-            self._job = self.after(33, self._pulse)
-        except tk.TclError:  # pragma: no cover - okno zamknięte
-            self._job = None
-
-    def _stop_job(self) -> None:
-        if self._job is not None:
-            try:
-                self.after_cancel(self._job)
-            except (tk.TclError, ValueError):
-                pass
-            self._job = None
+            return False
+        return True
 
     def stop(self) -> None:
-        self._stop_job()
+        """Koniec życia: wpis w zegarze znika, po monecie nie zostaje nic."""
+        if self._anim is not None:
+            self._anim.stop(self._key)
+        self._glint = None
+        try:
+            self.delete("all")
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            pass
 
 
 class ToggleSwitch(tk.Canvas):
@@ -5130,16 +5216,34 @@ class ToggleSwitch(tk.Canvas):
         bg: str = PANEL,
     ) -> None:
         super().__init__(
-            parent, width=48, height=24, bg=bg, highlightthickness=0, bd=0, cursor="hand2"
+            parent,
+            width=self._size_px(48, 28),
+            height=self._size_px(24, 14),
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
         )
         self._value = bool(value)
         self._command = command
         self._pos = 1.0 if self._value else 0.0
         self._hover = False
-        self._job: str | None = None
+        self._anim = animator_for(self)
+        self._key = f"toggle:{id(self)}"
         self.bind("<Button-1>", self._toggle)
         self.bind("<Enter>", lambda _event: self._set_hover(True))
         self.bind("<Leave>", lambda _event: self._set_hover(False))
+        self._draw()
+
+    @staticmethod
+    def _size_px(design: float, low: int) -> int:
+        """Rozmiar projektowy w pikselach skali UI — przełącznik rośnie z tekstem."""
+        return max(low, round(design * UI_SCALE))
+
+    def apply_ui_scale(self) -> None:
+        self.configure(
+            width=self._size_px(48, 28), height=self._size_px(24, 14)
+        )
         self._draw()
 
     def set(self, value: bool) -> None:
@@ -5160,51 +5264,68 @@ class ToggleSwitch(tk.Canvas):
         self._command(self._value)
 
     def _ensure_motion(self) -> None:
-        if self._job is None and self.winfo_exists():
-            self._job = self.after(12, self._tick)
+        anim = self._anim
+        if anim is not None and self.winfo_exists():
+            anim.track(self._key, self._step, every_ms=FRAME_MS, owner=self, tag="toggle")
 
-    def _tick(self) -> None:
-        self._job = None
+    def _step(self, dt: float) -> bool:
         if not self.winfo_exists():
-            return
+            return False
         target = 1.0 if self._value else 0.0
-        self._pos += (target - self._pos) * 0.32
+        # 0.32 na klatkę 12 ms przeliczone na rzeczywisty czas
+        self._pos += (target - self._pos) * (1.0 - (1.0 - 0.32) ** (dt / 0.012))
         if abs(target - self._pos) < 0.02:
             self._pos = target
         self._draw()
-        if self._pos != target and self.winfo_exists():
-            self._job = self.after(12, self._tick)
+        return self._pos != target
 
     def _draw(self) -> None:
-        """Tor (kapsułka) z poświatą i gałka z cieniem oraz refleksem."""
+        """Tor (kapsułka) z poświatą i gałka z cieniem oraz refleksem.
+
+        Wszystkie miary idą przez skalę UI, więc przy 80% przełącznik jest
+        mniejszy, a przy 125% - większy tak samo jak tekst obok.
+        """
         self.delete("all")
-        middle = 12
+        s = UI_SCALE
+
+        def px(value: float, low: int = 1) -> int:
+            """Miara projektowa w pikselach skali UI (z dolnym ograniczeniem)."""
+            return max(low, round(value * s))
+
+        middle = px(12, 6)
+        left = px(12)
+        right = px(12 + 24)
         pos = max(0.0, min(1.0, self._pos))
         track = mix("#243250", GOLD, pos)
         if self._hover:
             track = lighten(track, 0.10)
         if pos > 0.03:
             self.create_line(
-                12, middle, 36, middle,
-                fill=mix(PANEL, GOLD, 0.26 * pos), width=26, capstyle="round",
+                left, middle, right, middle,
+                fill=mix(PANEL, GOLD, 0.26 * pos), width=px(26, 4), capstyle="round",
             )
-        self.create_line(12, middle, 36, middle, fill=track, width=20, capstyle="round")
         self.create_line(
-            13, middle - 5, 35, middle - 5,
-            fill=mix(track, "#ffffff", 0.18), width=6, capstyle="round",
+            left, middle, right, middle, fill=track, width=px(20, 4), capstyle="round"
         )
-        knob = 12 + 24 * pos
-        self.create_oval(knob - 9, middle - 7, knob + 9, middle + 11, fill="#05080f", outline="")
+        self.create_line(
+            px(13), middle - px(5), px(35), middle - px(5),
+            fill=mix(track, "#ffffff", 0.18), width=px(6, 2), capstyle="round",
+        )
+        knob = left + (right - left) * pos
         self.create_oval(
-            knob - 9, middle - 10, knob + 9, middle + 8,
+            knob - px(9), middle - px(7), knob + px(9), middle + px(11),
+            fill="#05080f", outline="",
+        )
+        self.create_oval(
+            knob - px(9), middle - px(10), knob + px(9), middle + px(8),
             fill=mix("#8b96bb", "#eef4ff", pos), outline="",
         )
         self.create_oval(
-            knob - 9, middle - 10, knob + 9, middle + 8,
+            knob - px(9), middle - px(10), knob + px(9), middle + px(8),
             outline=mix("#5c6784", GOLD, pos), width=1,
         )
         self.create_oval(
-            knob - 5, middle - 7, knob + 2, middle - 2,
+            knob - px(5), middle - px(7), knob + px(2), middle - px(2),
             fill=mix("#c9d4ee", "#ffffff", pos), outline="",
         )
 
@@ -5212,6 +5333,170 @@ class ToggleSwitch(tk.Canvas):
 # ------------------------------------------------------- celebracja swiata ---
 
 CELEBRATION_KEY = "#010203"  # kolor-klucz nakładki (Windows: ten kolor jest przezroczysty)
+CELEBRATION_PARTICLES = 104
+CELEBRATION_RINGS = 3
+
+
+class CelebrationStage:
+    """Jedno przezroczyste okno i pula elementów — tworzone raz, potem tylko pokazywane.
+
+    Utworzenie przezroczystego okna warstwowego na pełnym ekranie kosztuje od
+    kilkudziesięciu do kilkuset milisekund (zmierzone: ~500 ms przy pełnym
+    ekranie gry). Dlatego okno i wszystkie iskry powstają raz, a kolejne efekty
+    tylko je pokazują. Po zakończeniu okno jest ukrywane, więc na ekranie nie
+    zostaje ani jeden piksel efektu.
+    """
+
+    def __init__(self, root: tk.Misc) -> None:
+        self.root = root
+        self.overlay: tk.Toplevel | None = None
+        self.canvas: tk.Canvas | None = None
+        self.particles: list[dict[str, object]] = []
+        self.rings: list[dict[str, object]] = []
+        self.card_items: dict[str, int] = {}
+        self.card_art: tk.PhotoImage | None = None
+        self.size = (800, 600)
+        self._build()
+
+    # --- budowa (raz) ---
+
+    def _build(self) -> None:
+        try:
+            overlay = tk.Toplevel(self.root)
+            overlay.overrideredirect(True)
+            overlay.attributes("-topmost", True)
+            overlay.configure(bg=CELEBRATION_KEY)
+            overlay.attributes("-transparentcolor", CELEBRATION_KEY)
+            # okno zostaje zamapowane: pokazywanie/chowanie warstwowej
+            # nakładki kosztuje ~57 ms, a zmiana alfa ~1 ms
+            overlay.attributes("-alpha", 0.0)
+            canvas = tk.Canvas(overlay, bg=CELEBRATION_KEY, highlightthickness=0, bd=0)
+            canvas.pack(fill="both", expand=True)
+        except tk.TclError:  # pragma: no cover - brak przezroczystości na tym systemie
+            self.overlay = None
+            self.canvas = None
+            return
+        self.overlay = overlay
+        self.canvas = canvas
+        for _ in range(CELEBRATION_PARTICLES):
+            item = canvas.create_oval(
+                0, 0, 0, 0, fill="#ffffff", outline="", state="hidden"
+            )
+            self.particles.append(
+                {
+                    "item": item,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "vx": 0.0,
+                    "vy": 0.0,
+                    "size": 3.0,
+                    "age": 0.0,
+                    "life": 1.0,
+                    "color": "#ffffff",
+                }
+            )
+        for _ in range(CELEBRATION_RINGS):
+            item = canvas.create_oval(
+                0, 0, 0, 0, outline="#ffffff", width=6, state="hidden"
+            )
+            self.rings.append({"item": item, "delay": 0.0, "age": 0.0, "life": 0.95})
+        self.card_items = {
+            "rect": canvas.create_rectangle(
+                0, 0, 0, 0, fill=PANEL, outline=LINE, width=2,
+                state="hidden", tags=("cele_card",),
+            ),
+            "bar": canvas.create_rectangle(
+                0, 0, 0, 0, fill=GOLD, outline="",
+                state="hidden", tags=("cele_card",),
+            ),
+            "image": canvas.create_image(0, 0, state="hidden", tags=("cele_card",)),
+            "kicker": canvas.create_text(
+                0, 0, text="", font=ui_font(9, "bold"), fill=GOLD,
+                state="hidden", tags=("cele_card",),
+            ),
+            "name": canvas.create_text(
+                0, 0, text="", font=ui_font(28, "bold"), fill=GOLD,
+                state="hidden", tags=("cele_card",),
+            ),
+            "chip": rounded_rect(
+                canvas, 0, 0, 0, 0, 8, fill=CHIP_BG, outline="",
+                state="hidden", tags=("cele_card",),
+            ),
+            "chip_text": canvas.create_text(
+                0, 0, text="", font=ui_font(11, "bold"), fill=GOLD,
+                state="hidden", tags=("cele_card",),
+            ),
+        }
+        canvas.tag_raise("cele_card")
+
+    # --- pokazywanie / chowanie ---
+
+    def prepare(self) -> bool:
+        """Ustawia geometrię, ale okno zostaje ukryte.
+
+        Wszystkie elementy efektu są przygotowywane, dopóki okno jest schowane:
+        zmiana elementu na widocznej nakładce warstwowej wymusza kompozycję
+        całego ekranu, więc 104 iskry kosztowałyby pół sekundy zamiast kilku ms.
+        """
+        overlay = self.overlay
+        if overlay is None or self.canvas is None:
+            return False
+        try:
+            width = max(240, self.root.winfo_width())
+            height = max(240, self.root.winfo_height())
+            self.size = (width, height)
+            overlay.geometry(
+                f"{width}x{height}+{self.root.winfo_rootx()}+{self.root.winfo_rooty()}"
+            )
+        except tk.TclError:  # pragma: no cover - okno zniknęło
+            return False
+        return True
+
+    def reveal(self) -> None:
+        """Pokazuje gotową nakładkę nad grą (bez mapowania okna)."""
+        overlay = self.overlay
+        if overlay is None:
+            return
+        try:
+            overlay.lift()
+            overlay.attributes("-alpha", 1.0)
+        except tk.TclError:  # pragma: no cover
+            pass
+
+    def hide(self) -> None:
+        """Chowa okno i gasi wszystkie elementy — zero pikseli na ekranie."""
+        if self.overlay is None:
+            return
+        try:
+            # alfa 0: okno znika z ekranu w ~1 ms i nie łapie kliknięć
+            self.overlay.attributes("-alpha", 0.0)
+        except tk.TclError:  # pragma: no cover
+            pass
+        canvas = self.canvas
+        if canvas is None:
+            return
+        for entry in self.particles + self.rings:
+            try:
+                canvas.itemconfigure(entry["item"], state="hidden")
+            except tk.TclError:  # pragma: no cover
+                pass
+        for item in self.card_items.values():
+            try:
+                canvas.itemconfigure(item, state="hidden")
+            except tk.TclError:  # pragma: no cover
+                pass
+
+    def close(self) -> None:
+        """Koniec aplikacji: okno efektu znika razem z grą."""
+        overlay = self.overlay
+        self.overlay = None
+        self.canvas = None
+        self.card_art = None
+        if overlay is not None:
+            try:
+                overlay.destroy()
+            except tk.TclError:  # pragma: no cover
+                pass
 
 
 class WorldCelebration:
@@ -5224,167 +5509,188 @@ class WorldCelebration:
         self.world = world
         self.root = app.root
         self._started = time.perf_counter()
-        self._last = self._started
         self._closed = False
-        self._particles: list[dict[str, object]] = []
-        self._rings: list[dict[str, object]] = []
-        self.overlay: tk.Toplevel | None = None
-        self.canvas: tk.Canvas | None = None
-        self.card: tk.Frame | None = None
-        self.size = (800, 600)
+        self._card_offset = 0.0
+        self._anim = animator_for(self.root)
+        self._key = f"celebration:{id(self)}"
 
-        self._build_overlay()
-        self._build_card()
-        self._seed()
-        self._tick()
+        stage = getattr(app, "_celebration_stage", None)
+        if stage is None:
+            # pula powstaje raz; bez przezroczystości efekt po prostu się pomija
+            stage = CelebrationStage(self.root)
+            app._celebration_stage = stage
+        self.stage = stage
+        self.canvas = stage.canvas
+        self.overlay = stage.overlay
+        self.particles = stage.particles
+        self.rings = stage.rings
 
-    # --- budowa ---
-
-    def _build_overlay(self) -> None:
-        try:
-            width = max(240, self.root.winfo_width())
-            height = max(240, self.root.winfo_height())
-            x = self.root.winfo_rootx()
-            y = self.root.winfo_rooty()
-            overlay = tk.Toplevel(self.root)
-            overlay.overrideredirect(True)
-            overlay.attributes("-topmost", True)
-            overlay.configure(bg=CELEBRATION_KEY)
-            overlay.attributes("-transparentcolor", CELEBRATION_KEY)
-            overlay.geometry(f"{width}x{height}+{x}+{y}")
-            canvas = tk.Canvas(overlay, bg=CELEBRATION_KEY, highlightthickness=0, bd=0)
-            canvas.pack(fill="both", expand=True)
-        except tk.TclError:
-            self.overlay = None
-            self.canvas = None
+        if self.canvas is None or not stage.prepare():
+            # bez przezroczystości nie ma efektu — ale nie może zostać blokada
+            self._finish()
             return
-        self.overlay = overlay
-        self.canvas = canvas
-        self.size = (width, height)
+        # najpierw cała klatka, potem pokazanie okna (patrz CelebrationStage.prepare)
+        self._reset()
+        self._layout_card()
+        stage.reveal()
+        if self._anim is not None:
+            self._anim.track(self._key, self._step, every_ms=FRAME_MS, tag="celebration")
 
-    def _build_card(self) -> None:
-        world = self.world
-        card = tk.Frame(
-            self.root, bg=PANEL, highlightthickness=2, highlightbackground=world.edge
-        )
-        self.card = card
+    # --- przygotowanie klatki ---
 
-        tk.Frame(card, bg=world.coin, height=3).pack(fill="x")
-
-        art = load_image(f"art_{world.id}.png")
-        if art is not None:
-            holder = tk.Frame(card, bg=PANEL, height=120, width=430)
-            holder.pack(pady=(4, 0))
-            holder.pack_propagate(False)
-            label = tk.Label(holder, bg=PANEL, bd=0, highlightthickness=0, image=art)
-            label.pack(expand=True)
-            card.image = art  # trzyma referencję do grafiki
-
-        tk.Label(
-            card,
-            text=tr("N O W Y   Ś W I A T", "N E W   W O R L D"),
-            font=(FONT, 9, "bold"), fg=world.shine, bg=PANEL,
-        ).pack(pady=(12, 0))
-        tk.Label(
-            card, text=loc(world.name, world.en), font=(FONT, 28, "bold"), fg=world.shine, bg=PANEL
-        ).pack()
-        tk.Label(
-            card,
-            text=tr(f"dochód ×{fmt(world.multiplier)}", f"income ×{fmt(world.multiplier)}"),
-            font=(FONT, 11, "bold"),
-            fg=GOLD,
-            bg=CHIP_BG,
-            padx=12,
-            pady=3,
-        ).pack(pady=(6, 16))
-
-        card.place(relx=0.5, rely=0.5, anchor="center", y=70)
-        card.lift()
-
-    def _seed(self) -> None:
+    def _reset(self) -> None:
+        """Iskry startują ze środka ekranu; elementy są z puli, nic nie tworzymy."""
         canvas = self.canvas
         if canvas is None:
             return
-        width, height = self.size
+        width, height = self.stage.size
         cx, cy = width / 2, height / 2
         palette = (self.world.shine, self.world.coin, self.world.star, self.world.edge)
-
-        for _ in range(104):
+        for particle in self.particles:
             angle = random.uniform(0.0, math.tau)
             speed = random.uniform(220.0, 820.0)
-            color = random.choice(palette)
-            self._particles.append(
-                {
-                    "x": cx + math.cos(angle) * 26.0,
-                    "y": cy + math.sin(angle) * 26.0,
-                    "vx": math.cos(angle) * speed,
-                    "vy": math.sin(angle) * speed * 0.72,
-                    "size": random.uniform(2.0, 5.8),
-                    "age": 0.0,
-                    "life": random.uniform(0.6, 1.35),
-                    "color": color,
-                    "item": canvas.create_oval(0, 0, 0, 0, fill=color, outline=""),
-                }
-            )
+            particle["x"] = cx + math.cos(angle) * 26.0
+            particle["y"] = cy + math.sin(angle) * 26.0
+            particle["vx"] = math.cos(angle) * speed
+            particle["vy"] = math.sin(angle) * speed * 0.72
+            particle["size"] = random.uniform(2.0, 5.8)
+            particle["age"] = 0.0
+            particle["life"] = random.uniform(0.6, 1.35)
+            particle["color"] = random.choice(palette)
+            particle["stippled"] = False
+            try:
+                canvas.coords(particle["item"], 0, 0, 0, 0)
+                canvas.itemconfigure(
+                    particle["item"],
+                    fill=str(particle["color"]),
+                    stipple="",
+                    state="normal",
+                )
+            except tk.TclError:  # pragma: no cover
+                return
+        for index, ring in enumerate(self.rings):
+            ring["delay"] = index * 0.12
+            ring["age"] = 0.0
+            ring["width"] = 6.0
+            ring["stippled"] = False
+            try:
+                canvas.coords(ring["item"], 0, 0, 0, 0)
+                canvas.itemconfigure(
+                    ring["item"], outline=self.world.shine, width=6, stipple="", state="normal"
+                )
+            except tk.TclError:  # pragma: no cover
+                return
 
-        for index in range(3):
-            self._rings.append(
-                {
-                    "delay": index * 0.12,
-                    "age": 0.0,
-                    "life": 0.95,
-                    "item": canvas.create_oval(0, 0, 0, 0, outline=self.world.shine, width=6),
-                }
+    def _layout_card(self) -> None:
+        """Karta świata: te same elementy co poprzednio, tylko nowa treść."""
+        canvas = self.canvas
+        if canvas is None:
+            return
+        world = self.world
+        width, height = self.stage.size
+        cx = width / 2
+        cy = height / 2 + 70
+        half = 215.0
+        art = load_image(f"art_{world.id}.png")
+        self.stage.card_art = art
+        image_h = float(art.height()) if art is not None else 120.0
+        body_h = 3.0 + image_h + 16.0 + 22.0 + 34.0 + 22.0
+        top = cy - body_h / 2
+        bottom = top + body_h
+        items = self.stage.card_items
+        label = tr(f"dochód ×{fmt(world.multiplier)}", f"income ×{fmt(world.multiplier)}")
+        chip_font = ui_font(11, "bold")
+        chip_half = tkfont.Font(font=chip_font).measure(label) / 2 + 14
+        chip_y = bottom - 21.0
+        try:
+            canvas.coords(items["rect"], cx - half, top, cx + half, bottom)
+            canvas.itemconfigure(items["rect"], outline=world.edge, fill=PANEL, state="normal")
+            canvas.coords(items["bar"], cx - half + 2, top + 2, cx + half - 2, top + 5)
+            canvas.itemconfigure(items["bar"], fill=world.coin, state="normal")
+            if art is not None:
+                canvas.coords(items["image"], cx, top + 5 + image_h / 2)
+                canvas.itemconfigure(items["image"], image=art, state="normal")
+            else:
+                canvas.itemconfigure(items["image"], state="hidden")
+            canvas.coords(items["kicker"], cx, top + 5 + image_h + 16)
+            canvas.itemconfigure(
+                items["kicker"],
+                text=tr("N O W Y   Ś W I A T", "N E W   O R L D"),
+                fill=world.shine,
+                state="normal",
             )
+            canvas.coords(items["name"], cx, top + 5 + image_h + 40)
+            canvas.itemconfigure(
+                items["name"], text=loc(world.name, world.en), fill=world.shine, state="normal"
+            )
+            canvas.coords(
+                items["chip"], cx - chip_half, chip_y - 13, cx + chip_half, chip_y + 13
+            )
+            canvas.itemconfigure(items["chip"], state="normal")
+            canvas.coords(items["chip_text"], cx, chip_y)
+            canvas.itemconfigure(items["chip_text"], text=label, font=chip_font, state="normal")
+            canvas.tag_raise("cele_card")
+        except tk.TclError:  # pragma: no cover
+            return
+        self._card_offset = 0.0
 
     # --- animacja ---
 
-    def _tick(self) -> None:
-        if self._closed or not self.root.winfo_exists():
-            return
-        now = time.perf_counter()
-        delta = min(0.05, now - self._last)
-        self._last = now
-        elapsed = (now - self._started) * 1000.0
-
+    def _step(self, dt: float) -> bool:
+        """Jedna klatka efektu; zwraca False, gdy efekt ma się już skończyć."""
+        if self._closed:
+            return False
+        try:
+            alive = bool(self.root.winfo_exists())
+        except tk.TclError:
+            alive = False
+        if not alive:
+            self._finish()
+            return False
+        elapsed = (time.perf_counter() - self._started) * 1000.0
         self._animate_card(elapsed)
-        self._animate_particles(delta)
-
+        self._animate_particles(min(0.05, dt))
         if elapsed >= self.DURATION:
             self._finish()
-            return
-        self.root.after(16, self._tick)
+            return False
+        return True
 
     def _animate_card(self, elapsed: float) -> None:
-        card = self.card
-        if card is None:
+        canvas = self.canvas
+        if canvas is None:
             return
         if elapsed < 340:
             ratio = elapsed / 340
-            offset = int(74 * (1 - (1 - ratio) ** 3))
+            offset = 74.0 * (1.0 - (1.0 - ratio) ** 3)
         elif elapsed > self.DURATION - 300:
             ratio = min(1.0, (elapsed - (self.DURATION - 300)) / 300)
-            offset = int(78 * ratio ** 2)
+            offset = 78.0 * ratio ** 2
         else:
-            offset = 0
+            offset = 0.0
         pulse = 0.5 + 0.5 * math.sin(elapsed / 105.0)
         try:
-            card.place_configure(y=offset)
-            card.configure(highlightbackground=mix(self.world.edge, self.world.shine, pulse))
+            delta = offset - self._card_offset
+            if delta:
+                canvas.move("cele_card", 0.0, delta)
+                self._card_offset = offset
+            canvas.itemconfigure(
+                self.stage.card_items["rect"],
+                outline=mix(self.world.edge, self.world.shine, pulse),
+            )
         except tk.TclError:  # pragma: no cover - okno już zamknięte
             pass
 
     def _animate_particles(self, delta: float) -> None:
+        """Iskry i fale; wygasła iskra jest natychmiast chowana."""
         canvas = self.canvas
         if canvas is None:
             return
-        width, height = self.size
-
-        for particle in self._particles:
+        width, height = self.stage.size
+        for particle in self.particles:
+            item = particle["item"]
             age = float(particle["age"]) + delta
             particle["age"] = age
             life = float(particle["life"])
-            item = particle["item"]
             if age >= life:
                 canvas.itemconfigure(item, state="hidden")
                 continue
@@ -5403,18 +5709,21 @@ class WorldCelebration:
                 canvas.itemconfigure(item, state="hidden")
                 continue
             canvas.coords(item, x - size, y - size, x + size, y + size)
-            # iskra maleje do zera, a pod koniec przechodzi w "szachownicę"
-            canvas.itemconfigure(
-                item, fill=str(particle["color"]), stipple="gray50" if ratio > 0.8 else ""
-            )
+            # kolor i stan ustawia _reset; tu zmieniamy tylko szachownicę przy
+            # przejściu — każde itemconfigure na widocznej nakładce to koszt
+            stippled = ratio > 0.8
+            if stippled != particle.get("stippled"):
+                particle["stippled"] = stippled
+                canvas.itemconfigure(item, stipple="gray50" if stippled else "")
 
         cx, cy = width / 2, height / 2
-        for ring in self._rings:
+        for ring in self.rings:
             age = float(ring["age"]) + delta
             ring["age"] = age
             local = age - float(ring["delay"])
             item = ring["item"]
             if local <= 0:
+                canvas.itemconfigure(item, state="hidden")
                 continue
             ratio = min(1.0, local / float(ring["life"]))
             if ratio >= 1.0:
@@ -5424,27 +5733,30 @@ class WorldCelebration:
             canvas.coords(
                 item, cx - radius, cy - radius * 0.82, cx + radius, cy + radius * 0.82
             )
-            canvas.itemconfigure(
-                item,
-                width=max(1.0, 8.0 * (1.0 - ratio)),
-                outline=self.world.shine,
-                stipple="gray50" if ratio > 0.72 else "",
-            )
+            line_width = max(1.0, 8.0 * (1.0 - ratio))
+            if abs(line_width - float(ring.get("width", 0.0))) >= 0.5:
+                ring["width"] = line_width
+                canvas.itemconfigure(item, width=line_width)
+            stippled = ratio > 0.72
+            if stippled != ring.get("stippled"):
+                ring["stippled"] = stippled
+                canvas.itemconfigure(item, stipple="gray50" if stippled else "")
 
     # --- sprzątanie ---
 
     def _finish(self) -> None:
+        """Koniec życia efektu: zero widocznych elementów, zero zaplanowanych klatek.
+
+        Nakładka jest osobnym oknem warstwowym, a nie elementem gry: po
+        wyłączeniu alfa znika z ekranu, a pod nią nic nie trzeba odrysowywać
+        (gra nigdy nie była zasłonięta, więc nie ma resztek do zamalowania).
+        """
+        if self._closed:
+            return
         self._closed = True
-        for widget in (self.card, self.overlay):
-            if widget is None:
-                continue
-            try:
-                widget.destroy()
-            except tk.TclError:  # pragma: no cover
-                pass
-        self.card = None
-        self.overlay = None
-        self.canvas = None
+        if self._anim is not None:
+            self._anim.stop(self._key)
+        self.stage.hide()
         if getattr(self.app, "_celebration", None) is self:
             self.app._celebration = None
 
@@ -5465,17 +5777,30 @@ class ClickerApp:
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        # Interfejs liczymy w pikselach: skalowanie systemu (125%, 150%) nie może
+        # rozjeżdżać układu — jedynym przelicznikiem jest własna skala UI.
+        try:
+            self.root.tk.call("tk", "scaling", 96 / 72)
+        except tk.TclError:  # pragma: no cover - brak Tcl scaling nie psuje gry
+            pass
+        apply_font_family(root)
         self.state = load_state()
+        global UI_SCALE
+        UI_SCALE = ui_scale(self.state.settings)
+        set_timer_resolution(True)
         set_language(str(self.state.settings.get("lang") or "pl"))
         self.rows: dict[str, UpgradeRow] = {}
-        self.achievement_rows: dict[str, AchievementRow] = {}
-        self.world_rows: dict[str, WorldRow] = {}
-        self.quest_rows: dict[str, QuestRow] = {}
+        self.achievement_rows: dict[str, AchievementCard] = {}
+        self.world_rows: dict[str, WorldCard] = {}
+        self.quest_rows: dict[str, QuestCard] = {}
         self.setting_switches: dict[str, ToggleSwitch] = {}
         self.buy_mode: int | None = 1
         self.tabs: dict[str, tk.Frame] = {}
-        self.tab_buttons: dict[str, tk.Button] = {}
-        self.stat_vars: dict[str, tk.StringVar] = {}
+        self.tab_buttons: dict[str, TabButton] = {}
+        ui_rows.setup(fmt, loc, tr, family=FONT, mono=FONT_MONO)
+        ui_rows.set_scale(UI_SCALE)
+        ui_gfx.bind(root)
+        self.stat_cards: dict[str, StatCard] = {}
         self._last_tick = time.perf_counter()
         self._toast_job: str | None = None
         self._offline_report: tuple[float, float] | None = None
@@ -5492,21 +5817,20 @@ class ClickerApp:
         self._banner_item: int | None = None
         self._banner_art: tk.PhotoImage | None = None
         self._logo_art: tk.PhotoImage | None = None
-        self.discord_button: tk.Button | None = None
-        self.tiktok_button: tk.Button | None = None
+        self._header_chips: dict[str, dict] = {}
+        self._header_font: tkfont.Font | None = None
         self._background_art: tk.PhotoImage | None = None
         self._bg_world: str | None = None
-        self._bg_slide_job: str | None = None
         self._bg_old: int | None = None
         self._bg_phase = 0.0
         self._bg_drift = 0.0
         self._shown_coins = self.state.coins
         self._star_phase = 0.0
-        self._stars: list[tuple[int, float, float]] = []
-        self._star_job: str | None = None
+        # [id elementu, faza, prędkość, ostatni indeks palety]
+        self._stars: list[list] = []
         self._refresh_job: str | None = None
         self._underline_target: tuple[float, float] = (0.0, 0.0)
-        self.update_status: tk.Label | None = None
+        self.update_card: ui_rows.SettingsCard | None = None
         self.update_entry: tk.Entry | None = None
         self._update_result: tuple[dict, str, bool] | None = None
         self._update_busy = False
@@ -5517,11 +5841,13 @@ class ClickerApp:
         self._sync_busy = False
         self._sync_result: tuple[str, object] | None = None
         self._sync_note = ""
+        self._cloud_restore_result: tuple[str, object] | None = None
+        self._cloud_restore_busy = False
         self._events_busy = False
         self._events_result: tuple[str, object] | None = None
         self._last_push = 0.0
-        self.account_status: tk.Label | None = None
-        self.account_buttons: dict[str, tk.Button] = {}
+        self.account_card: ui_rows.SettingsCard | None = None
+        self.account_buttons: dict[str, PillButton] = {}
         self._account_dialog: tk.Toplevel | None = None
         self._help_dialog: tk.Toplevel | None = None
         self.account_name_entry: tk.Entry | None = None
@@ -5530,7 +5856,7 @@ class ClickerApp:
         self.account_dialog_buttons: dict[str, tk.Button] = {}
         self.creator_entry: tk.Entry | None = None
         self.creator_button: tk.Button | None = None
-        self.creator_status: tk.Label | None = None
+        self.creator_card: ui_rows.SettingsCard | None = None
         self._creator_text = ""
         self._recover_dialog: tk.Toplevel | None = None
         self.recover_name_entry: tk.Entry | None = None
@@ -5540,6 +5866,7 @@ class ClickerApp:
         self.recover_dialog_buttons: dict[str, tk.Button] = {}
         self._code_dialog: tk.Toplevel | None = None
         self._code_entry: tk.Entry | None = None
+        self._snapshots_dialog: tk.Toplevel | None = None
         self._code_focus_label: tk.Label | None = None
         self._recovery_busy = False
         self._modal_queue: list[Callable[[], None]] = []
@@ -5554,20 +5881,21 @@ class ClickerApp:
         self._profile_busy = False
         self._players_fetched = 0.0
         self._players_name = ""
-        self.profile_vars: dict[str, tk.StringVar] = {}
+        self.profile_cards: dict[str, StatCard] = {}
         self.avatar_canvas: tk.Canvas | None = None
         self._avatar_frames: list[tk.PhotoImage] = []
         self._avatar_job: str | None = None
         self._cosmetic_cache: dict[tuple[str, int], tk.PhotoImage | None] = {}
-        self.players_buttons: dict[str, tk.Button] = {}
-        self.board_sort_buttons: dict[str, tk.Button] = {}
+        self.players_buttons: dict[str, PillButton] = {}
+        self.board_sort_buttons: dict[str, PillButton] = {}
         self.volume_slider: GoldSlider | None = None
         self.sfx_slider: GoldSlider | None = None
-        self.sfx_label: tk.Label | None = None
+        self.volume_card: ui_rows.SettingsCard | None = None
+        self.sfx_card: ui_rows.SettingsCard | None = None
         self.save_status: tk.Label | None = None
-        self.lang_buttons: dict[str, tk.Button] = {}
-        self.scale_buttons: dict[int, tk.Button] = {}
-        self.daily_rows: dict[str, QuestRow] = {}
+        self.lang_buttons: dict[str, PillButton] = {}
+        self.scale_buttons: dict[int, PillButton] = {}
+        self.daily_rows: dict[str, QuestCard] = {}
         self.daily_header: tk.Label | None = None
         self._daily_box: tk.Frame | None = None
         self._quest_day = 0
@@ -5585,6 +5913,11 @@ class ClickerApp:
         self.state.sync_daily_quests()
         self._restore_from_cloud()
         self._apply_offline()
+        # jeden zegar animacji dla całej gry — musi istnieć przed budową widgetów
+        self.animator = Animator(self.root)
+        self.root._animator = self.animator  # type: ignore[attr-defined]
+        self._toast_fade = 0.0
+        self._bg_slide_t = 0.0
         self._build()
         self.audio = Audio(self.state.settings, self.root)
         if self._sync_note:
@@ -5612,11 +5945,21 @@ class ClickerApp:
             )
         self.root.after(900, self._announce_version_changes)
 
-        self.root.after(TICK_MS, self._tick)
         self.root.after(AUTOSAVE_MS, self._autosave)
         self.root.after(3500, lambda: self._check_updates(manual=False))
         self.root.after(1500, self._refresh_events)
-        self._animate_stars()
+        self._start_animations()
+
+    def _start_animations(self) -> None:
+        """Wpisuje grę do wspólnego zegara.
+
+        Klucz jest stały, więc ponowne wywołanie (np. po zmianie języka) tylko
+        podmienia krok — nie da się uruchomić drugiej pętli tła czy awatara.
+        """
+        anim = self.animator
+        anim.track("game", self._tick_step, every_ms=TICK_MS, owner=self.root, tag="app")
+        anim.track("scene", self._scene_step, every_ms=33, owner=self.root, tag="app")
+        anim.track("avatar", self._avatar_step, every_ms=150, owner=self.root, tag="app")
 
     # --- dochód offline ---
 
@@ -5639,35 +5982,66 @@ class ClickerApp:
     # --- konto i synchronizacja ---
 
     def _restore_from_cloud(self) -> None:
-        """Przy starcie cicho sprawdza konto - nowszy zapis z innego urządzenia wygrywa."""
+        """Cicho sprawdza konto w tle — start gry nie czeka na sieć."""
         token = str(self.state.account.get("token") or "")
         if not token:
             return
+        self._cloud_restore_busy = True
+        threading.Thread(
+            target=self._cloud_restore_worker, args=(token,), daemon=True
+        ).start()
+
+    def _cloud_restore_worker(self, token: str) -> None:
         try:
-            remote = account_pull(token, timeout=4.0)
+            self._cloud_restore_result = ("ok", account_pull(token, timeout=4.0))
         except AccountError as exc:
-            if exc.code == "bad_token":
+            self._cloud_restore_result = ("error", str(getattr(exc, "code", "")))
+        except Exception:  # noqa: BLE001 - wątek nie może umrzeć po cichu
+            self._cloud_restore_result = ("error", "")
+        finally:
+            self._cloud_restore_busy = False
+
+    def _poll_cloud_restore(self) -> None:
+        """Wynik pobrania zapisu z konta trafia na główny wątek i tam się stosuje."""
+        if self._cloud_restore_result is None:
+            return
+        kind, payload = self._cloud_restore_result
+        self._cloud_restore_result = None
+        if kind != "ok" or not isinstance(payload, dict):
+            if payload == "bad_token":
                 self.state.account = {}
                 self._sync_note = tr(
                     "Sesja konta wygasła — zaloguj się ponownie.",
                     "Your account session expired — log in again.",
                 )
-                return
-            self._sync_note = tr(
-                "Brak połączenia z serwerem kont — gramy dalej offline.",
-                "No connection to the account server — playing offline.",
-            )
+            else:
+                self._sync_note = tr(
+                    "Brak połączenia z serwerem kont — gramy dalej offline.",
+                    "No connection to the account server — playing offline.",
+                )
+            self._refresh_account_ui()
             return
-        data = remote.get("save")
-        saved_at = as_number(remote.get("saved_at"))
-        if isinstance(data, dict) and saved_at > self.state.last_seen + 2:
-            self._adopt_cloud(data, keep_offline_gap=True)
-            set_language(str(self.state.settings.get("lang") or "pl"))
-            self._sync_note = tr(
-                "Wczytano nowszy postęp z konta.", "Loaded newer progress from your account."
-            )
-        else:
+        data = payload.get("save")
+        saved_at = as_number(payload.get("saved_at"))
+        if not isinstance(data, dict) or saved_at <= self.state.last_seen + 2:
             self._last_push = 0.0
+            return
+        self._adopt_cloud(data, keep_offline_gap=True)
+        lang = str(self.state.settings.get("lang") or "pl")
+        self._sync_note = tr(
+            "Wczytano nowszy postęp z konta.", "Loaded newer progress from your account."
+        )
+        self._offline_report = None
+        self._apply_offline()
+        if self._offline_report is not None:
+            earned, capped = self._offline_report
+            self.root.after(300, lambda: self._queue_modal(lambda: self._show_welcome(earned, capped)))
+        if lang != LANG:
+            set_language(lang)
+            self.root.after(10, self._rebuild_ui)
+        else:
+            self.refresh()
+        self._refresh_account_ui()
 
     def _adopt_cloud(self, data: dict, keep_offline_gap: bool = False) -> None:
         """Podmienia stan gry na zapis z konta, zostawiając token i ustawienia tego PC."""
@@ -5685,13 +6059,13 @@ class ClickerApp:
         self._palette_id = None
 
     def _set_account_status(self, text: str, color: str = MUTED) -> None:
-        label = self.account_status
-        if label is not None and label.winfo_exists():
-            label.configure(text=text, fg=color)
+        card = self.account_card
+        if card is not None and card.winfo_exists():
+            card.set_status(text, color)
 
     def _refresh_account_ui(self) -> None:
-        label = self.account_status
-        if label is None:
+        card = self.account_card
+        if card is None:
             return
         account = self.state.account
         logged = bool(account.get("token"))
@@ -5702,8 +6076,8 @@ class ClickerApp:
                 if synced
                 else tr("jeszcze nie", "not yet")
             )
-            label.configure(
-                text=tr(
+            card.set_status(
+                tr(
                     f"Zalogowany jako {account.get('name', '')}. Ostatnia synchronizacja: {when}.\n"
                     "Postęp jest na koncie — wgrywa się co 30 s i przy zamykaniu."
                     " Kopia lokalna leży obok gry.\n"
@@ -5713,17 +6087,17 @@ class ClickerApp:
                     " A local copy sits next to the game.\n"
                     "Logging out resets this computer.",
                 ),
-                fg=GOLD_SOFT,
+                GOLD_SOFT,
             )
         else:
-            label.configure(
-                text=tr(
+            card.set_status(
+                tr(
                     "Grasz bez konta — postęp zapisuje się tylko na tym komputerze.\n"
                     "Konto przenosi go na inne urządzenie i chroni przed skasowaniem plików.",
                     "Playing without an account — progress stays on this computer only.\n"
                     "An account moves it to another device and survives deleted files.",
                 ),
-                fg=TEXT_DIM,
+                TEXT_DIM,
             )
         for key, shown in (
             ("register", not logged),
@@ -5755,97 +6129,51 @@ class ClickerApp:
         window.protocol("WM_DELETE_WINDOW", self._close_account_window)
         self._account_dialog = window
 
-        tk.Frame(window, bg=GOLD, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=32, pady=(18, 22))
-
-        tk.Label(
-            body, text=tr("Konto w Aurumfall", "Aurumfall account"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        tk.Label(
-            body,
-            text=tr(
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Konto w Aurumfall", "Aurumfall account"),
+            tr(
                 "Postęp zapisuje się na tym komputerze, a po zalogowaniu także na koncie.\n"
-                "Bez konta zostaje lokalnie; konto przenosi go na inne urządzenie.\n"
-                "Zaloguj się raz — ten sam zapis czeka na każdym urządzeniu.",
+                "Bez konta zostaje lokalnie; konto przenosi go na inne urządzenie.",
                 "Progress is saved on this computer, and on the account once you log in.\n"
-                "Without an account it stays local; an account moves it to another device.\n"
-                "Log in once — the same save waits on every device.",
+                "Without an account it stays local; an account moves it to another device.",
             ),
-            font=(FONT, 9),
-            fg=TEXT_DIM,
-            bg=PANEL,
-            justify="left",
-            wraplength=390,
-        ).pack(anchor="w", pady=(6, 14))
+            "users",
+            accent=GOLD,
+        )
+        panel.pack()
+        body = panel.body
 
-        tk.Label(
-            body, text=tr("Nazwa konta", "Account name"),
-            font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL,
-        ).pack(
-            anchor="w"
-        )
-        self.account_name_entry = tk.Entry(
-            body,
-            font=(FONT, 10),
-            fg=TEXT,
-            bg=CHIP_BG,
-            insertbackground=TEXT,
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=LINE,
-            width=34,
-        )
-        self.account_name_entry.pack(fill="x", ipady=5, pady=(3, 10))
+        self.account_name_entry = self._dialog_entry(body, tr("Nazwa konta", "Account name"))
         self.account_name_entry.insert(0, str(self.state.account.get("name") or ""))
-
-        tk.Label(
-            body, text=tr("Hasło (min. 6 znaków)", "Password (min. 6 characters)"),
-            font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL,
-        ).pack(anchor="w")
-        self.account_password_entry = tk.Entry(
-            body,
-            font=(FONT, 10),
-            fg=TEXT,
-            bg=CHIP_BG,
-            insertbackground=TEXT,
-            relief="flat",
-            bd=0,
-            highlightthickness=1,
-            highlightbackground=LINE,
-            show="•",
-            width=34,
+        self.account_password_entry = self._dialog_entry(
+            body, tr("Hasło (min. 6 znaków)", "Password (min. 6 characters)"), show="•"
         )
-        self.account_password_entry.pack(fill="x", ipady=5, pady=(3, 8))
 
         self.account_dialog_error = tk.Label(
             body,
             text="",
-            font=(FONT, 9),
+            font=ui_font(9),
             fg=DANGER,
-            bg=PANEL,
             justify="left",
-            wraplength=390,
+            wraplength=round(392 * UI_SCALE),
             anchor="w",
         )
-        self.account_dialog_error.pack(fill="x", pady=(0, 8))
+        self.account_dialog_error.pack(fill="x", pady=(0, 4))
         tk.Label(
             body,
             text=tr(
                 "Zapisz hasło w bezpiecznym miejscu — gra go nie odzyska.",
                 "Keep the password somewhere safe — the game cannot recover it.",
             ),
-            font=(FONT, 8),
+            font=ui_font(8),
             fg="#5c6784",
-            bg=PANEL,
         ).pack(anchor="w", pady=(0, 12))
 
-        buttons = tk.Frame(body, bg=PANEL)
+        buttons = tk.Frame(body)
         buttons.pack(fill="x")
         self.account_dialog_buttons = {}
-        for key, text, color, action in (
+        for key, label, color, action in (
             ("register", tr("Załóż konto", "Create account"), GOLD,
              lambda: self._submit_account("register")),
             ("login", tr("Zaloguj", "Log in"), INFO, lambda: self._submit_account("login")),
@@ -5853,13 +6181,14 @@ class ClickerApp:
              self._open_recover_window),
             ("cancel", tr("Anuluj", "Cancel"), MUTED, self._close_account_window),
         ):
-            button = self._button(buttons, text, action, fg=color)
+            button = self._button(buttons, label, action, fg=color)
             button.pack(side="left", padx=(0, 6))
             self.account_dialog_buttons[key] = button
 
         self.account_name_entry.bind("<Return>", lambda _event: self._submit_account("login"))
         self.account_password_entry.bind("<Return>", lambda _event: self._submit_account("login"))
 
+        panel.fit()
         window.update_idletasks()
         width, height = window.winfo_reqwidth(), window.winfo_reqheight()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - width) // 2)
@@ -6219,12 +6548,12 @@ class ClickerApp:
 
         IconBadge(body, 46, glyph, accent, PANEL).pack()
         tk.Label(
-            body, text=title, font=(FONT, 16, "bold"), fg=TEXT, bg=PANEL
+            body, text=title, font=ui_font(16, "bold"), fg=TEXT, bg=PANEL
         ).pack(pady=(10, 4))
         tk.Label(
             body,
             text=headline,
-            font=(FONT, 11),
+            font=ui_font(11),
             fg=TEXT_DIM,
             bg=PANEL,
             wraplength=340,
@@ -6232,13 +6561,13 @@ class ClickerApp:
         ).pack()
         if amount:
             tk.Label(
-                body, text=amount, font=(FONT, 24, "bold"), fg=GOLD, bg=PANEL
+                body, text=amount, font=ui_font(24, "bold"), fg=GOLD, bg=PANEL
             ).pack(pady=(4, 0))
         if note:
             tk.Label(
                 body,
                 text=note,
-                font=(FONT, 9),
+                font=ui_font(9),
                 fg=MUTED,
                 bg=PANEL,
                 wraplength=340,
@@ -6477,32 +6806,10 @@ class ClickerApp:
         self.root.configure(bg=BG)
         self._size = (0, 0)
         try:
-            # przy skali 80/90% start w oknie, żeby ustawienie było widoczne
-            if ui_scale(self.state.settings) >= 1.0:
-                self.root.attributes("-fullscreen", True)
+            # tryb okna jest niezależny od skali interfejsu
+            self.root.attributes("-fullscreen", True)
         except tk.TclError:
             pass
-
-        style = ttk.Style()
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
-        style.configure(
-            "Vertical.TScrollbar",
-            gripcount=0,
-            background="#1b2740",
-            troughcolor=PANEL,
-            bordercolor=PANEL,
-            arrowcolor="#5c6784",
-            darkcolor="#1b2740",
-            lightcolor="#1b2740",
-            arrowsize=10,
-            width=9,
-            relief="flat",
-            borderwidth=0,
-        )
-        style.map("Vertical.TScrollbar", background=[("active", "#243252")])
 
         self.backdrop = tk.Canvas(self.root, bg="#04060b", highlightthickness=0, bd=0)
         self.backdrop.place(x=0, y=0)
@@ -6528,16 +6835,15 @@ class ClickerApp:
         self.root.bind("<Configure>", self._layout)
 
     def _window_size(self) -> tuple[int, int]:
-        """Okno dopasowane do ekranu i skali z ustawień (małe laptopy też)."""
-        scale = ui_scale(self.state.settings)
+        """Okno dopasowane do ekranu — skala GUI nie zmienia rozmiaru okna."""
         screen_w = self.root.winfo_screenwidth() or 1920
         screen_h = self.root.winfo_screenheight() or 1080
-        width = max(880, min(int(WINDOW_W * scale), int(screen_w * 0.96)))
-        height = max(700, min(int(WINDOW_H * scale), int(screen_h * 0.92)))
+        width = max(880, min(WINDOW_W, int(screen_w * 0.96)))
+        height = max(700, min(WINDOW_H, int(screen_h * 0.92)))
         return width, height
 
     def _layout(self, _event: object = None) -> None:
-        """Układa panele, nagłówek i stopkę pod aktualny rozmiar okna."""
+        """Układa panele, nagłówek i stopkę pod rozmiar okna i skalę UI."""
         if not hasattr(self, "_arena"):
             return
         width = self.root.winfo_width()
@@ -6548,6 +6854,12 @@ class ClickerApp:
         if (width, height) == self._size:
             return
         self._size = (width, height)
+        self._canvas_w = width
+        self._canvas_h = height
+
+        def px(value: float) -> int:
+            """Piksele przeliczone przez skalę interfejsu."""
+            return max(1, int(round(value * UI_SCALE)))
 
         self.backdrop.place(x=0, y=0, width=width, height=height)
         if self._bg_item is not None:
@@ -6557,80 +6869,89 @@ class ClickerApp:
         # Panel nie może wyjść za okno: przy wąskim oknie (albo po powrocie z F11)
         # stare minimalne szerokości wypychały arenę poza lewą krawędź i ucinały
         # monetę, a sklep wystawał poza prawą.
-        content_w = max(660, min(1150, width - 28))
-        content_x = max(8, (width - content_w) // 2)
-        free = height - 120 - 30
-        panel_h = max(398, min(free, 820))
-        panel_top = 120 + max(0, (free - panel_h) // 2)
-        arena_w = max(280, min(450, int(content_w * 0.40)))
-        shop_w = max(340, content_w - arena_w - 26)
+        content_w = max(px(660), min(px(1150), width - px(28)))
+        content_x = max(px(8), (width - content_w) // 2)
+        free = height - px(120) - px(30)
+        panel_h = max(px(398), min(free, px(820)))
+        panel_top = px(120) + max(0, (free - panel_h) // 2)
+        arena_w = max(px(280), min(px(450), int(content_w * 0.40)))
+        shop_w = max(px(340), content_w - arena_w - px(26))
         # w wąskim oknie zakładki muszą się zmieścić: mniejszy font i padding
-        compact_tabs = shop_w < 620
+        compact_tabs = self._tabs_compact(shop_w)
         if getattr(self, "_compact_tabs", None) != compact_tabs:
             self._compact_tabs = compact_tabs
-            tab_size = 8 if compact_tabs else 10
-            for name, button in self.tab_buttons.items():
-                active = name == getattr(self, "_current_tab", None)
-                button.configure(
-                    font=(FONT, tab_size, "bold") if active else (FONT, tab_size),
-                    padx=4 if compact_tabs else 9,
-                )
-                button.pack_configure(padx=(0, 2 if compact_tabs else 4))
+            for button in self.tab_buttons.values():
+                button.set_compact(compact_tabs)
+                button.pack_configure(padx=(0, px(2) if compact_tabs else px(3)))
         # Arena ma stałą górę (baner, nazwa świata, licznik, tempo) i stały dół
         # (przyciski, pasek rebirthu, podpowiedzi) — razem ~556 px. Moneta dostaje
         # tylko resztę, inaczej przy niższym oknie siatka obcina jej dół.
         # W niskim oknie baner świata jest niższy, żeby moneta nie skurczyła się do niczego.
-        banner_h = 88 if panel_h < 760 else 120
+        banner_h = px(88) if panel_h < px(760) else px(120)
         banner = getattr(self, "world_banner", None)
+        self._banner_h = banner_h
         if banner is not None and banner.winfo_height() != banner_h:
             banner.configure(height=banner_h)
-        self._paint_banner()
+        # baner siedzi w arenie z marginesem 10 px, więc jego szerokość znamy
+        # od razu — czekanie na geometry managera zostawiało gradient i planetę
+        # w starym rozmiarze po zmianie skali interfejsu
+        banner_w = max(px(240), arena_w - 20)
+        self._banner_w = banner_w
+        self._banner_planet_x = banner_w - px(74)
+        self._paint_banner(banner_w, banner_h)
         if getattr(self, "_banner_planet_item", None) is not None:
-            banner_w = max(240, self.world_banner.winfo_width() or 430)
-            self.world_banner.coords(self._banner_planet_item, banner_w - 74, banner_h / 2)
+            self.world_banner.coords(self._banner_planet_item, self._banner_planet_x, banner_h / 2)
             self.world_banner.tag_raise(self._banner_planet_item)
-        overhead = 556 - (120 - banner_h)
-        coin_side = max(88, min(264, arena_w - 34, panel_h - overhead))
+        overhead = px(556) - (px(120) - banner_h)
+        coin_side = max(px(88), min(px(264), arena_w - px(34), panel_h - overhead))
         self.coin.resize(coin_side)
 
         self._arena.place(x=content_x, y=panel_top, width=arena_w, height=panel_h)
         self._shop.place(
-            x=content_x + arena_w + 32, y=panel_top, width=shop_w, height=panel_h
+            x=content_x + arena_w + px(32), y=panel_top, width=shop_w, height=panel_h
         )
         # cień i złota krawędź pod panelami: płyty odcinają się od rozgwieżdżonego tła
-        self._draw_panel_frame(0, content_x, panel_top, arena_w, panel_h)
-        self._draw_panel_frame(1, content_x + arena_w + 32, panel_top, shop_w, panel_h)
+        # gradientowa płyta areny: jeden obraz pod widgetami, złota krawędź i poświata
+        self._paint_arena_plate(arena_w, panel_h)
+        self._draw_panel_frame(0, content_x, panel_top, arena_w, panel_h, edge=False)
+        self._draw_panel_frame(1, content_x + arena_w + px(32), panel_top, shop_w, panel_h)
 
         if self._logo_item is not None:
-            self.backdrop.coords(self._logo_item, content_x + 18, 6)
-        self.backdrop.coords(self._title_item, content_x + 96, 6)
-        self.backdrop.coords(self._subtitle_item, content_x + 138, 76)
-        self.backdrop.coords(self._chip_text, content_x + content_w - 24, 48)
-        self.backdrop.coords(self._header_line, content_x, 112, content_x + content_w, 112)
-        self.backdrop.coords(self._footer_left, content_x + 24, height - 16)
-        self.backdrop.coords(self._footer_right, content_x + content_w - 24, height - 16)
+            self.backdrop.coords(self._logo_item, content_x + px(18), px(6))
+        self.backdrop.coords(self._title_item, content_x + px(96), px(6))
+        self.backdrop.coords(self._subtitle_item, content_x + px(138), px(76))
+        self.backdrop.coords(self._chip_text, content_x + content_w - px(24), px(48))
+        self.backdrop.coords(
+            self._header_line, content_x, px(112), content_x + content_w, px(112)
+        )
+        self.backdrop.coords(self._footer_left, content_x + px(24), height - px(16))
+        self.backdrop.coords(self._footer_right, content_x + content_w - px(24), height - px(16))
 
         self._create_stars(width)
         self._position_chip()
-        self._place_discord_button()
-        self._place_tiktok_button()
         current = getattr(self, "_current_tab", None)
         if current is not None:
             self._move_underline(current)
 
-    def _paint_banner(self) -> None:
+    def _paint_banner(self, width: int = 0, height: int = 0) -> None:
         """Ciemne, gwiezdne tło baneru — bez losowych planet z kadru tapety."""
         canvas = self.world_banner
+        width = max(240, width or canvas.winfo_width() or 430)
+        height = max(60, height or canvas.winfo_height() or 120)
+        # ~150 elementów na przebudowę: przy przeciąganiu okna rysujemy raz
+        if getattr(self, "_banner_geom", None) == (width, height) and canvas.find_withtag("banner_bg"):
+            return
+        self._banner_geom = (width, height)
         canvas.delete("banner_bg")
-        width = max(240, canvas.winfo_width() or 430)
-        height = max(60, canvas.winfo_height() or 120)
         top = mix(BG, "#0d1930", 0.55)
+        # gradient jako jedna bitmapa: unosząca się planeta odrysowuje baner 30
+        # razy na sekundę i wcześniej przerysowywała za każdym razem ~120 linii
+        gradient = tk.PhotoImage(width=width, height=height)
         for row in range(height):
             ratio = row / max(1, height - 1)
-            canvas.create_line(
-                0, row, width, row,
-                fill=mix(top, BG, 0.15 + 0.85 * ratio), tags="banner_bg",
-            )
+            gradient.put(mix(top, BG, 0.15 + 0.85 * ratio), to=(0, row, width, row + 1))
+        self._banner_gradient = gradient
+        canvas.create_image(0, 0, image=gradient, anchor="nw", tags="banner_bg")
         rng = random.Random(7)
         for _ in range(30):
             x = rng.uniform(4, width - 4)
@@ -6647,8 +6968,34 @@ class ClickerApp:
         )
         canvas.tag_lower("banner_bg")
 
-    def _draw_panel_frame(self, slot: int, x: int, y: int, width: int, height: int) -> None:
-        """Miękki cień pod panelem i cienka złota krawędź wokół niego."""
+    def _tabs_compact(self, available: int) -> bool:
+        """Czy zakładki zmieszczą się w szerokim trybie?
+
+        Decyduje zmierzona szerokość, a nie liczba pikseli okna — dzięki temu
+        działa też w innym języku (dłuższe nazwy). Histereza 70 px nie pozwala
+        przeskakiwać między trybami przy każdym pikselu podczas skalowania.
+        """
+        buttons = list(self.tab_buttons.values())
+        if not buttons:
+            return False
+        unit = max(1, round(UI_SCALE))
+        inside = available - 2 * 10 * unit
+        need_wide = sum(b.reqwidth(False) + 3 * unit for b in buttons)
+        if not getattr(self, "_compact_tabs", False):
+            return need_wide > inside
+        need_compact = sum(b.reqwidth(True) + 2 * unit for b in buttons)
+        if need_compact > inside:
+            return True
+        return not (need_wide <= inside - 70 * unit)
+
+    def _draw_panel_frame(
+        self, slot: int, x: int, y: int, width: int, height: int, edge: bool = True
+    ) -> None:
+        """Miękki cień pod panelem i cienka złota krawędź wokół niego.
+
+        `edge=False` zostawia sam cień: płyta areny ma własną, zaokrągloną
+        krawędź, a prostokątna ramka w tle wystawałaby złotymi rogami.
+        """
         while len(self._panel_frames) < (slot + 1) * 3:
             self._panel_frames.append(
                 self.backdrop.create_rectangle(0, 0, 0, 0, fill="#05080f", outline="")
@@ -6657,15 +7004,104 @@ class ClickerApp:
         edge = self._panel_frames[slot * 3 + 1]
         shine = self._panel_frames[slot * 3 + 2]
         self.backdrop.coords(shadow, x + 6, y + 8, x + width + 8, y + height + 10)
-        self.backdrop.coords(edge, x - 1, y - 1, x + width + 1, y + height + 1)
-        self.backdrop.itemconfigure(
-            edge, fill="", outline=mix(LINE, GOLD, 0.30), width=1
+        if edge:
+            self.backdrop.coords(edge, x - 1, y - 1, x + width + 1, y + height + 1)
+            self.backdrop.itemconfigure(
+                edge, fill="", outline=mix(LINE, GOLD, 0.30), width=1
+            )
+            # cienki refleks na górnej krawędzi — panel wygląda jak szkło
+            self.backdrop.coords(shine, x + 12, y + 2, x + width - 12, y + 3)
+            self.backdrop.itemconfigure(
+                shine, fill=mix(LINE, GOLD, 0.22), outline=""
+            )
+            return
+        for item in (edge, shine):
+            self.backdrop.coords(item, 0, 0, 0, 0)
+            self.backdrop.itemconfigure(item, fill="", outline="")
+
+    def _paint_arena_plate(self, width: int, height: int) -> None:
+        """Gradientowa płyta areny — liczona raz na rozmiar panelu."""
+        if width < 8 or height < 8:
+            return
+        if getattr(self, "_arena_plate_size", None) == (width, height):
+            return
+        self._arena_plate_size = (width, height)
+        art = ui_gfx.plate(
+            width,
+            height,
+            radius=ARENA_RADIUS,
+            top=ARENA_TOP,
+            bottom=ARENA_BOTTOM,
+            border=mix(LINE, GOLD, 0.72),
+            light=ARENA_LIGHT,
+            glow_alpha=80,
+            glow_blur=15,
         )
-        # cienki refleks na górnej krawędzi — panel wygląda jak szkło
-        self.backdrop.coords(shine, x + 12, y + 2, x + width - 12, y + 3)
-        self.backdrop.itemconfigure(
-            shine, fill=mix(LINE, GOLD, 0.22), outline=""
-        )
+        self._arena_plate_art = art
+        if art is None:  # bez Pillowa zostaje płaski kolor
+            self._arena_plate.configure(bg=ARENA_TOP)
+            return
+        self._arena_plate.itemconfigure(self._arena_plate_item, image=art)
+        self._arena_plate.tag_lower(self._arena_plate_item)
+
+    def _tint_arena(self) -> None:
+        """Tło każdego widgetu areny = kolor gradientu płyty na jego wysokości.
+
+        Tk nie ma przezroczystych widgetów, więc ramki i etykiety są płaskie.
+        Skoro dostają dokładnie ten kolor, jaki ma gradient pod nimi, granice
+        między nimi znikają i panel wygląda jak jedna płyta. Kolory zmieniają
+        się tylko przy zmianie rozmiaru lub układu (krok samouczka, karta celu).
+        """
+        arena = getattr(self, "_arena", None)
+        if arena is None:
+            return
+        try:
+            height = arena.winfo_height()
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            return
+        if height <= 8:
+            return
+        # baner ma własną grafikę, chipy mają własne szkło, przyciski własny styl
+        keep = {
+            widget
+            for widget in (
+                getattr(self, "world_banner", None),
+                getattr(self, "world_mult_label", None),
+                getattr(self, "guide_frame", None),
+                getattr(self, "goal_frame", None),
+            )
+            if widget is not None
+        }
+
+        plate_art = getattr(self, "_arena_plate_art", None)
+
+        def walk(widget: tk.Misc, offset_x: int, offset_y: int) -> None:
+            for child in widget.winfo_children():
+                if child in keep or child.winfo_class() in ("Button", "TButton"):
+                    continue
+                try:
+                    left_x = offset_x + child.winfo_x()
+                    top_y = offset_y + child.winfo_y()
+                    box_h = child.winfo_height()
+                except tk.TclError:  # pragma: no cover
+                    continue
+                walk(child, left_x, top_y)
+                setter = getattr(child, "set_plate_background", None)
+                if setter is not None and plate_art is not None:
+                    # płótno pod monetą: wycinek płyty, nie płaski kolor
+                    setter(plate_art, left_x, top_y)
+                color = ui_gfx.gradient_color_at(
+                    top_y + box_h / 2, height, ARENA_TOP, ARENA_BOTTOM, ARENA_LIGHT
+                )
+                if getattr(child, "_arena_tint", None) == color:
+                    continue
+                try:
+                    child.configure(bg=color)
+                except tk.TclError:
+                    continue
+                child._arena_tint = color
+
+        walk(arena, 0, 0)
 
     def _bg_origin(self) -> tuple[float, float]:
         """Tapeta wyrównana do lewego-dolnego rogu: przy węższym oknie ucinamy
@@ -6691,6 +7127,7 @@ class ClickerApp:
         if world_id == self._bg_world:
             return
         key = f"bg_{world_id}_game.png"
+        source_name = key
         bg_cache = getattr(self, "_bg_cache", None)
         if bg_cache is None:
             bg_cache = self._bg_cache = {}
@@ -6698,9 +7135,11 @@ class ClickerApp:
         if art is None:
             art = load_image(key, cache=False)
             if art is None:
-                art = load_image(f"bg_{world_id}.png", cache=False)
+                source_name = f"bg_{world_id}.png"
+                art = load_image(source_name, cache=False)
             if art is None:
-                art = load_image("bg.png")
+                source_name = "bg.png"
+                art = load_image(source_name, cache=False)
             if art is not None:
                 bg_cache[key] = art
                 while len(bg_cache) > 3:
@@ -6713,7 +7152,8 @@ class ClickerApp:
         screen = self.root.winfo_screenwidth() or WINDOW_W
         factor = max(1, int(round(art.width() / max(1280, screen))))
         if factor > 1:
-            art = art.subsample(factor, factor)
+            scaled = scaled_image(source_name, factor)
+            art = scaled if scaled is not None else art.subsample(factor, factor)
         self._bg_world = world_id
         self._background_art = art
         width = self.root.winfo_width() or WINDOW_W
@@ -6724,12 +7164,7 @@ class ClickerApp:
         self.backdrop.tag_lower(new_item)
         old_item = self._bg_item
         self._bg_item = new_item
-        if self._bg_slide_job is not None:
-            try:
-                self.root.after_cancel(self._bg_slide_job)
-            except tk.TclError:
-                pass
-            self._bg_slide_job = None
+        self.animator.stop("bg-slide")
         if self._bg_old is not None:
             self.backdrop.delete(self._bg_old)
             self._bg_old = None
@@ -6741,30 +7176,34 @@ class ClickerApp:
             self.backdrop.delete(old_item)
             return
         self._bg_old = old_item
-        self._slide_background(0)
-
-    def _slide_background(self, step: int) -> None:
-        """Przejście między tłami: stare wyjeżdża w lewo, nowe wjeżdża z prawej."""
-        self._bg_slide_job = None
-        if self._bg_old is None or self._bg_item is None:
-            return
-        if not self.root.winfo_exists():
-            return
-        width = self.root.winfo_width() or WINDOW_W
-        origin_x, origin_y = self._bg_position()
-        total = 10
-        ease = 1.0 - (1.0 - min(1.0, (step + 1) / total)) ** 2
-        self.backdrop.coords(
-            self._bg_item, origin_x + width * 0.4 * (1.0 - ease), origin_y
+        self._bg_slide_t = 0.0
+        self.animator.track(
+            "bg-slide", self._bg_slide_step, every_ms=FRAME_MS, owner=self.root, tag="app"
         )
-        self.backdrop.coords(self._bg_old, origin_x - width * 0.4 * ease, origin_y)
-        if step + 1 < total:
-            self._bg_slide_job = self.root.after(
-                18, lambda: self._slide_background(step + 1)
+
+    def _bg_slide_step(self, dt: float) -> bool:
+        """Przejście między tłami: stare wyjeżdża w lewo, nowe wjeżdża z prawej."""
+        if self._bg_old is None or self._bg_item is None:
+            return False
+        try:
+            if not self.root.winfo_exists():
+                return False
+            self._bg_slide_t += dt
+            width = self.root.winfo_width() or WINDOW_W
+            origin_x, origin_y = self._bg_position()
+            ease = 1.0 - (1.0 - min(1.0, self._bg_slide_t / 0.18)) ** 2
+            self.backdrop.coords(
+                self._bg_item, origin_x + width * 0.4 * (1.0 - ease), origin_y
             )
-            return
-        self.backdrop.delete(self._bg_old)
-        self._bg_old = None
+            self.backdrop.coords(self._bg_old, origin_x - width * 0.4 * ease, origin_y)
+            if self._bg_slide_t < 0.18:
+                return True
+            self.backdrop.delete(self._bg_old)
+            self._bg_old = None
+            return False
+        except tk.TclError:
+            self._bg_old = None
+            return False
 
     def _toggle_fullscreen(self, _event: object = None) -> str:
         if self._modal is not None:
@@ -6780,28 +7219,23 @@ class ClickerApp:
         return "break"
 
     def _draw_header(self) -> None:
-        self._logo_art = load_image("logo.png")
+        self._logo_art = scaled_image("logo.png", width=max(1, round(96 * UI_SCALE)))
         self._logo_item = None
         if self._logo_art is not None:
-            if self._logo_art.width() > 120:
-                factor = max(1, round(self._logo_art.width() / 96))
-                self._logo_art = self._logo_art.subsample(factor, factor)
             self._logo_item = self.backdrop.create_image(
                 16, 8, image=self._logo_art, anchor="nw", tags="ui"
             )
 
         # tytuł jako złoty wordmark (gradient + poświata); zwykły tekst tylko w razie braku pliku
-        self._title_art = load_image("wordmark.png")
+        self._title_art = scaled_image("wordmark.png", width=max(1, round(320 * UI_SCALE)))
         self._title_item = None
         if self._title_art is not None:
-            if self._title_art.width() > 300:
-                self._title_art = self._title_art.subsample(2, 2)
             self._title_item = self.backdrop.create_image(
                 96, 6, image=self._title_art, anchor="nw", tags="ui"
             )
         else:
             self._title_item = self.backdrop.create_text(
-                96, 10, text="Aurumfall", anchor="nw", font=(FONT, 30, "bold"),
+                96, 10, text="Aurumfall", anchor="nw", font=ui_display(30, "bold"),
                 fill=GOLD_SOFT, tags="ui",
             )
         self._subtitle_item = self.backdrop.create_text(
@@ -6810,72 +7244,22 @@ class ClickerApp:
                 "Klikaj monetę, kupuj ulepszenia i podróżuj przez kolejne światy.",
                 "Click the coin, buy upgrades and travel through the next worlds.",
             ),
-            anchor="nw", font=(FONT, 10), fill=MUTED, tags="ui",
+            anchor="nw", font=ui_font(10), fill=MUTED, tags="ui",
         )
 
-        self._chip_bg = self.backdrop.create_rectangle(
-            0, 0, 0, 0, fill=CHIP_BG, outline=LINE, tags="ui"
-        )
+        self._chip_bg = self.backdrop.create_image(0, 0, anchor="nw", tags="ui")
+        self._chip_art: tk.PhotoImage | None = None
+        self._chip_size: tuple[int, int] | None = None
         self._chip_text = self.backdrop.create_text(
-            0, 48, text="", anchor="e", font=(FONT, 10, "bold"), fill=GOLD_SOFT, tags="ui"
+            0, 48, text="", anchor="e", font=ui_font(10, "bold"), fill=GOLD_SOFT, tags="ui"
         )
         self._header_line = self.backdrop.create_line(0, 112, 0, 112, fill=LINE, tags="ui")
 
-        self.discord_button = tk.Button(
-            self.root,
-            text="Discord",
-            image=load_image("discord.png"),
-            compound="left",
-            command=self._open_discord,
-            font=(FONT, 10, "bold"),
-            bg=DISCORD_BG,
-            fg="#ffffff",
-            activebackground=DISCORD_BG_HOVER,
-            activeforeground="#ffffff",
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            padx=10,
-            pady=3,
-            cursor="hand2",
-            takefocus=0,
-        )
-        self.discord_button.bind(
-            "<Enter>", lambda _event: self.discord_button.configure(bg=DISCORD_BG_HOVER)
-        )
-        self.discord_button.bind(
-            "<Leave>", lambda _event: self.discord_button.configure(bg=DISCORD_BG)
-        )
-
-        self.tiktok_button = tk.Button(
-            self.root,
-            text="TikTok",
-            image=load_image("tiktok.png"),
-            compound="left",
-            command=self._open_tiktok,
-            font=(FONT, 10, "bold"),
-            bg=TIKTOK_BG,
-            fg="#ffffff",
-            activebackground=TIKTOK_BG_HOVER,
-            activeforeground="#ffffff",
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            padx=10,
-            pady=3,
-            cursor="hand2",
-            takefocus=0,
-        )
-        self.tiktok_button.bind(
-            "<Enter>", lambda _event: self.tiktok_button.configure(bg=TIKTOK_BG_HOVER)
-        )
-        self.tiktok_button.bind(
-            "<Leave>", lambda _event: self.tiktok_button.configure(bg=TIKTOK_BG)
-        )
+        self._build_header_chips()
 
     def _draw_footer(self) -> None:
         self._footer_left = self.backdrop.create_text(
-            24, 0, text="", anchor="w", font=(FONT, 9), fill=MUTED, tags="ui"
+            24, 0, text="", anchor="w", font=ui_font(9), fill=MUTED, tags="ui"
         )
         self._footer_right = self.backdrop.create_text(
             0, 0,
@@ -6883,12 +7267,19 @@ class ClickerApp:
                 f"Aurumfall {GAME_VERSION} · Tkinter · spacja = klik · F11 = pełny ekran",
                 f"Aurumfall {GAME_VERSION} · Tkinter · space = click · R = frenzy · F11 = fullscreen",
             ),
-            anchor="e", font=(FONT, 9), fill="#5c6784", tags="ui",
+            anchor="e", font=ui_font(9), fill="#5c6784", tags="ui",
         )
 
     def _create_stars(self, width: int) -> None:
-        for item, _phase, _speed in self._stars:
-            self.backdrop.delete(item)
+        # zmiana rozmiaru okna nie może kasować i tworzyć 70 elementów na każdą
+        # klatkę przeciągania — robimy to tylko, gdy geometria naprawdę się zmieniła
+        height = self.root.winfo_height() or WINDOW_H
+        if self._stars and getattr(self, "_star_geom", None) == (width, height):
+            self.backdrop.tag_raise("ui")
+            return
+        self._star_geom = (width, height)
+        for entry in self._stars:
+            self.backdrop.delete(entry[0])
         self._stars = []
         for _ in range(max(36, width // 30)):
             x = random.uniform(8, max(9, width - 8))
@@ -6897,12 +7288,13 @@ class ClickerApp:
             item = self.backdrop.create_oval(
                 x - radius, y - radius, x + radius, y + radius, fill="#0e1728", outline=""
             )
-            self._stars.append((item, random.uniform(0.0, 6.28), random.uniform(0.5, 1.4)))
+            self._stars.append(
+                [item, random.uniform(0.0, 6.28), random.uniform(0.5, 1.4), -1]
+            )
         # drobny pył kosmiczny: wolno unosi się w górę, nadaje głębię
         for item, *_rest in getattr(self, "_dust", []):
             self.backdrop.delete(item)
         self._dust = []
-        height = self.root.winfo_height() or WINDOW_H
         for _ in range(10):
             x = random.uniform(6, max(7, width - 6))
             y = random.uniform(120, max(130, height - 16))
@@ -6916,31 +7308,45 @@ class ClickerApp:
             )
         self.backdrop.tag_raise("ui")
 
-    def _animate_stars(self) -> None:
-        self._star_job = None
+    def _scene_step(self, dt: float) -> bool:
+        """Tło sceny: gwiazdy, pył, paralaksa i unosząca się planeta (30 Hz)."""
         if not self.root.winfo_exists():
-            return
+            return False
+        dt = min(0.12, max(0.005, dt))
         tick = getattr(self, "_star_tick", 0) + 1
         self._star_tick = tick
         if self.state.settings.get("animations", True):
-            # 20 fps: migotanie gwiazd i pył były wcześniej skokowe (4 fps)
-            self._star_phase += 0.05
+            # animacja niezależna od liczby klatek (delta time) — bez skoków
+            self._star_phase += dt
             self._drift_background(tick)
             self._float_banner_planet()
-            for item, phase, speed in self._stars:
+            palette = STAR_FILLS
+            last_index = len(palette) - 1
+            # Migotanie i pył zmieniają wiele punktów naraz, co w Tk wymusza
+            # odświeżenie całego płótna. Cykl gwiazdy trwa sekundy, więc 15 Hz
+            # wygląda identycznie jak 30 Hz, a kosztuje połowę.
+            # migotanie: co klatkę połowa gwiazd (każda i tak zmienia barwę
+            # 15 razy na sekundę), więc jedna klatka nie odrysowuje 30 punktów
+            for entry in self._stars[tick % 2::2]:
                 glow = 0.15 + 0.75 * (
-                    0.5 + 0.5 * math.sin(self._star_phase * speed + phase)
+                    0.5 + 0.5 * math.sin(self._star_phase * entry[2] + entry[1])
                 )
-                self.backdrop.itemconfigure(
-                    item, fill=mix("#0e1728", "#dfe8ff", glow)
-                )
-            if getattr(self, "_dust", None):
-                width = self.root.winfo_width() or WINDOW_W
-                height = self.root.winfo_height() or WINDOW_H
+                index = int(glow * last_index)
+                if index != entry[3]:
+                    entry[3] = index
+                    try:
+                        self.backdrop.itemconfigure(entry[0], fill=palette[index])
+                    except tk.TclError:  # element zniknął razem ze starym płótnem
+                        return True
+            if getattr(self, "_dust", None) and tick % 2 == 0:
+                # pył rusza się co drugą klatkę, więc dostaje podwojony dt
+                dust_dt = min(0.25, max(0.01, dt * 2.0))
+                width = getattr(self, "_canvas_w", 0) or self.root.winfo_width() or WINDOW_W
+                height = getattr(self, "_canvas_h", 0) or self.root.winfo_height() or WINDOW_H
                 for entry in self._dust:
                     item, x, y, speed, phase, radius = entry
-                    y -= speed * 0.42
-                    x += math.sin(self._star_phase * 0.18 + phase) * 0.10
+                    y -= speed * 8.4 * dust_dt
+                    x += math.sin(self._star_phase * 0.18 + phase) * 2.0 * dust_dt
                     if y < 96:
                         y = height - 12
                         x = random.uniform(6, max(7, width - 6))
@@ -6949,7 +7355,7 @@ class ClickerApp:
                     )
                     entry[1] = x
                     entry[2] = y
-        self._star_job = self.root.after(50, self._animate_stars)
+        return True
 
     def _drift_background(self, tick: int) -> None:
         """Bardzo wolny przesuw tapety: warstwy tła i gwiazd tworzą paralaksę.
@@ -6957,9 +7363,9 @@ class ClickerApp:
         Ruch to kilka pikseli na kilkadziesiąt sekund i jedno `coords` na
         ~0,5 s, więc nie obciąża renderowania w każdej klatce.
         """
-        if tick % 8 != 0 or self._bg_item is None:
+        if tick % 15 != 0 or self._bg_item is None:
             return
-        self._bg_phase += 0.045
+        self._bg_phase += 0.056
         # tylko w dół: tapeta jest wyrównana do dołu i zapas kadru ma u góry
         self._bg_drift = 4.0 + 4.0 * math.sin(self._bg_phase)
         try:
@@ -6972,25 +7378,38 @@ class ClickerApp:
         item = getattr(self, "_banner_planet_item", None)
         if item is None:
             return
-        banner_h = self.world_banner.winfo_height() or 120
-        banner_w = max(240, self.world_banner.winfo_width() or 430)
+        banner_h = getattr(self, "_banner_h", 0) or self.world_banner.winfo_height() or 120
+        # pozycja policzona raz w _layout: wcześniej unoszenie odejmowało
+        # nieprzeskalowane 74 px i przy innej skali planetę ucinało
+        planet_x = getattr(self, "_banner_planet_x", None)
+        if planet_x is None:
+            return
         bob = 1.6 * math.sin(self._star_phase * 0.20)
         try:
-            self.world_banner.coords(item, banner_w - 74, banner_h / 2 + bob)
+            self.world_banner.coords(item, planet_x, banner_h / 2 + bob)
         except tk.TclError:  # pragma: no cover - okno już zamknięte
             pass
 
     def _build_arena(self) -> None:
-        arena = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+        arena = tk.Frame(self.root, bg=ARENA_BOTTOM, highlightthickness=0, bd=0)
         arena.place(x=0, y=0, width=450, height=600)
         arena.grid_columnconfigure(0, weight=1)
         arena.grid_rowconfigure(5, weight=1)
         self._arena = arena
 
+        # Tk nie rysuje gradientów: płyta to prerenderowany obraz pod widgetami,
+        # a tła etykiet dostają kolor gradientu na swojej wysokości
+        # (_tint_arena), więc panel czyta się jak jedna, miękko oświetlona płyta.
+        self._arena_plate = tk.Canvas(arena, bg=ARENA_BOTTOM, highlightthickness=0, bd=0)
+        self._arena_plate.place(x=0, y=0, relwidth=1, relheight=1)
+        self._arena_plate_art: tk.PhotoImage | None = None
+        self._arena_plate_item = self._arena_plate.create_image(0, 0, anchor="nw")
+        self._arena_plate_size: tuple[int, int] | None = None
+
         self.world_banner = tk.Canvas(
             arena, width=430, height=120, bg=PANEL, highlightthickness=0, bd=0, cursor="hand2"
         )
-        self.world_banner.grid(row=0, column=0, sticky="ew", pady=(8, 6))
+        self.world_banner.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
         self.world_banner.bind("<Button-1>", lambda _event: self._select_tab("worlds"))
         self._banner_planet_art: tk.PhotoImage | None = None
         self._banner_planet_item: int | None = None
@@ -7006,31 +7425,39 @@ class ClickerApp:
         self._planet_world: str | None = None
 
         self.world_name_label = tk.Label(
-            name_row, text="", font=(FONT, 14, "bold"), fg=TEXT, bg=PANEL, anchor="w"
+            name_row, text="", font=ui_display(20, "bold"), fg=TEXT, bg=PANEL, anchor="w"
         )
         self.world_name_label.grid(row=0, column=1, sticky="w")
         self.world_mult_label = tk.Label(
-            name_row, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=8, pady=1
+            name_row, text="", font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=8, pady=1
         )
         self.world_mult_label.grid(row=0, column=2, sticky="e")
 
         self.world_desc_label = tk.Label(
-            arena, text="", font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
+            arena, text="", font=ui_font(11), fg=MUTED, bg=PANEL, anchor="w"
         )
         self.world_desc_label.grid(row=2, column=0, sticky="w", padx=16, pady=(1, 0))
 
         coins_row = tk.Frame(arena, bg=PANEL)
-        coins_row.grid(row=3, column=0, pady=(6, 0))
+        coins_row.grid(row=3, column=0, pady=(8, 0))
+        # Licznik wyśrodkowany w płycie, jednostka pod spodem (jak w mockupie) —
+        # przy długich liczbach nic nie odjeżdża w prawo.
         self.coins_label = tk.Label(
-            coins_row, text="0", font=(FONT, 38, "bold"), fg=GOLD_SOFT, bg=PANEL
+            coins_row, text="0", font=ui_mono(48, "bold"), fg=TEXT, bg=PANEL, anchor="center"
         )
-        self.coins_label.pack(side="left")
-        tk.Label(
-            coins_row, text=tr("monet", "coins"), font=(FONT, 10), fg=MUTED, bg=PANEL
-        ).pack(side="left", anchor="s", padx=(8, 0), pady=(0, 9))
+        self.coins_label.pack(anchor="center")
+        self.coins_unit_label = tk.Label(
+            coins_row,
+            text=tr("monet", "coins"),
+            font=ui_font(11),
+            fg=MUTED,
+            bg=PANEL,
+            anchor="center",
+        )
+        self.coins_unit_label.pack(anchor="center", pady=(1, 0))
 
         self.rate_label = tk.Label(
-            arena, text="+0 / s   ·   klik +1", font=(FONT, 10), fg=TEXT_DIM, bg=PANEL
+            arena, text="+0 / s   ·   klik +1", font=ui_font(11), fg=TEXT_DIM, bg=PANEL
         )
         self.rate_label.grid(row=4, column=0, pady=(2, 0))
 
@@ -7049,36 +7476,52 @@ class ClickerApp:
         actions.grid_columnconfigure(0, weight=1)
         actions.grid_columnconfigure(1, weight=1)
 
-        self.boost_button = self._button(
+        self.boost_button = PillButton(
             actions,
             tr(f"Szał ×{int(BOOST_MULTIPLIER)}", f"Frenzy ×{int(BOOST_MULTIPLIER)}"),
             self.activate_boost,
-            fg=GOLD,
+            variant="primary",
+            height=44,
+            font_size=12,
+            bg=PANEL,
         )
-        self.boost_button.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.boost_button.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
-        self.prestige_button = self._button(actions, "Rebirth", self.prestige, fg=INFO)
-        self.prestige_button.grid(row=0, column=1, sticky="ew", padx=(5, 0))
+        self.prestige_button = PillButton(
+            actions,
+            "Rebirth",
+            self.prestige,
+            variant="ghost",
+            height=44,
+            font_size=12,
+            text_color=TEXT,
+            bg=PANEL,
+        )
+        self.prestige_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
         self.prestige_bar = ProgressBar(actions, height=6, bg=PANEL, color=INFO)
         self.prestige_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 4))
 
         self.prestige_hint = tk.Label(
-            actions, text="", font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="w", justify="left"
+            actions, text="", font=ui_font(8), fg=MUTED, bg=PANEL, anchor="w", justify="left"
         )
         self.prestige_hint.grid(row=2, column=0, columnspan=2, sticky="w")
 
         # pasek "Zapisywanie postępu na koncie…" - pojawia się tylko na czas zapisu
         self.save_status = tk.Label(
-            actions, text="", font=(FONT, 8, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
+            actions, text="", font=ui_font(8, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
         )
         self.save_status.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
-        self.daily_button = self._button(
+        self.daily_button = PillButton(
             actions,
             tr("Nagroda dzienna", "Daily reward"),
             self._claim_daily,
-            fg=GOLD_SOFT,
+            variant="ghost",
+            height=36,
+            font_size=11,
+            text_color=GOLD_SOFT,
+            bg=PANEL,
         )
         self.daily_button.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
@@ -7090,7 +7533,7 @@ class ClickerApp:
         self.guide_label = tk.Label(
             self.guide_frame,
             text="",
-            font=(FONT, 8, "bold"),
+            font=ui_font(8, "bold"),
             fg=GOLD_SOFT,
             bg=CHIP_BG,
             anchor="w",
@@ -7102,7 +7545,7 @@ class ClickerApp:
             self.guide_frame,
             text=tr("Pomiń", "Skip"),
             command=self._skip_onboarding,
-            font=(FONT, 8),
+            font=ui_font(8),
             fg=MUTED,
             bg=CHIP_BG,
             activebackground=PANEL_HOVER,
@@ -7125,7 +7568,7 @@ class ClickerApp:
         self.goal_label = tk.Label(
             self.goal_frame,
             text="",
-            font=(FONT, 8, "bold"),
+            font=ui_font(8, "bold"),
             fg=TEXT_DIM,
             bg=CHIP_BG,
             anchor="w",
@@ -7137,7 +7580,7 @@ class ClickerApp:
             self.goal_frame,
             text=tr("Przejdź", "Go"),
             command=self._go_goal,
-            font=(FONT, 8, "bold"),
+            font=ui_font(8, "bold"),
             fg=GOLD_SOFT,
             bg=CHIP_BG,
             activebackground=PANEL_HOVER,
@@ -7154,44 +7597,49 @@ class ClickerApp:
         self._goal_visible = False
 
         self.toast_label = tk.Label(
-            arena, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=PANEL
+            arena, text="", font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=PANEL
         )
         self.toast_label.grid(row=8, column=0, pady=(2, 8))
 
     def _button(
         self, parent: tk.Misc, text: str, command: Callable[[], None], fg: str = GOLD
-    ) -> tk.Button:
-        button = tk.Button(
+    ) -> ui_rows.PillButton:
+        """Przycisk okien: prerenderowana pigułka zamiast domyślnego widżetu Tk."""
+        color = None if fg == GOLD else fg
+        variant = "primary" if fg == GOLD else "ghost"
+        try:
+            background = str(parent.cget("bg"))
+        except tk.TclError:  # pragma: no cover - rodzic bez tła
+            background = PANEL
+        return ui_rows.PillButton(
             parent,
-            text=text,
-            command=command,
-            font=(FONT, 9, "bold"),
-            fg=fg,
-            bg=BUTTON_BG,
-            activebackground=BUTTON_BG_ACTIVE,
-            activeforeground=fg,
-            disabledforeground="#5c6784",
+            text,
+            command,
+            variant=variant,
+            height=34,
+            font_size=10,
+            bg=background,
+            text_color=color,
+        )
+
+    def _dialog_entry(self, parent: tk.Misc, caption: str, show: str = "") -> tk.Entry:
+        """Pole okna dialogowego: podpis nad polem, obwódka jak w kartach Ustawień."""
+        tk.Label(parent, text=caption, font=ui_font(9, "bold"), fg=TEXT_DIM).pack(anchor="w")
+        entry = tk.Entry(
+            parent,
+            font=ui_font(10),
+            fg=TEXT,
+            bg=CHIP_BG,
+            insertbackground=TEXT,
             relief="flat",
             bd=0,
             highlightthickness=1,
-            highlightbackground=mix(LINE, GOLD, 0.18),
-            cursor="hand2",
-            padx=8,
-            pady=7,
+            highlightbackground=LINE,
+            show=show,
+            width=34,
         )
-
-        # szkło: rozjaśnienie i złota krawędź pod kursorem
-        def hover(active: bool) -> None:
-            if str(button.cget("state")) != "normal":
-                return
-            button.configure(
-                bg=BUTTON_BG_ACTIVE if active else BUTTON_BG,
-                highlightbackground=mix(LINE, GOLD, 0.55) if active else mix(LINE, GOLD, 0.18),
-            )
-
-        button.bind("<Enter>", lambda _event: hover(True))
-        button.bind("<Leave>", lambda _event: hover(False))
-        return button
+        entry.pack(fill="x", ipady=5, pady=(3, 10))
+        return entry
 
     def _build_shop(self) -> None:
         shop = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
@@ -7205,25 +7653,8 @@ class ClickerApp:
 
         titles = self._tab_titles()
         for key, title in titles:
-            button = tk.Button(
-                head,
-                text=title,
-                command=lambda k=key: self._select_tab(k),
-                font=(FONT, 10),
-                fg=MUTED,
-                bg=PANEL,
-                activebackground=PANEL,
-                activeforeground=GOLD_SOFT,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=9,
-                pady=5,
-            )
-            button.pack(side="left", padx=(0, 4))
-            button.bind("<Enter>", lambda _e, k=key, b=button: self._tab_hover(k, b, True))
-            button.bind("<Leave>", lambda _e, k=key, b=button: self._tab_hover(k, b, False))
+            button = TabButton(head, key, title, lambda k=key: self._select_tab(k))
+            button.pack(side="left", padx=(0, 2), pady=(2, 0))
             self.tab_buttons[key] = button
 
         self.tab_underline = tk.Canvas(
@@ -7244,13 +7675,30 @@ class ClickerApp:
             frame.grid(row=0, column=0, sticky="nsew")
             self.tabs[key] = frame
 
-        self._build_upgrades_tab(self.tabs["upgrades"])
-        self._build_worlds_tab(self.tabs["worlds"])
-        self._build_quests_tab(self.tabs["quests"])
-        self._build_achievements_tab(self.tabs["achievements"])
-        self._build_players_tab(self.tabs["players"])
-        self._build_stats_tab(self.tabs["stats"])
-        self._build_settings_tab(self.tabs["settings"])
+        # ciężkie zakładki budują się przy pierwszym otwarciu — start gry nie
+        # tworzy setek niewidocznych widgetów ani nie pyta o ranking
+        self._tab_builders = {
+            "upgrades": self._build_upgrades_tab,
+            "worlds": self._build_worlds_tab,
+            "quests": self._build_quests_tab,
+            "achievements": self._build_achievements_tab,
+            "players": self._build_players_tab,
+            "stats": self._build_stats_tab,
+            "settings": self._build_settings_tab,
+        }
+        self._tabs_built: set[str] = set()
+        self._ensure_tab_built("upgrades")
+
+    def _ensure_tab_built(self, key: str) -> None:
+        """Buduje zawartość zakładki raz, dopiero gdy jest naprawdę potrzebna."""
+        if key in getattr(self, "_tabs_built", set()):
+            return
+        builder = getattr(self, "_tab_builders", {}).get(key)
+        tab = self.tabs.get(key)
+        if builder is None or tab is None:
+            return
+        self._tabs_built.add(key)
+        builder(tab)
 
     def _scroll_panel(self, tab: tk.Frame, summary: tk.Label | None = None) -> ScrollFrame:
         tab.grid_columnconfigure(0, weight=1)
@@ -7268,61 +7716,76 @@ class ClickerApp:
         modebar = tk.Frame(tab, bg=PANEL)
         modebar.grid(row=0, column=0, sticky="w", padx=16, pady=(4, 8))
 
-        tk.Label(modebar, text=tr("Kup:", "Buy:"), font=(FONT, 9), fg=MUTED, bg=PANEL).grid(
+        tk.Label(modebar, text=tr("Kup:", "Buy:"), font=ui_font(9), fg=MUTED, bg=PANEL).grid(
             row=0, column=0, padx=(0, 8)
         )
 
         group = tk.Frame(modebar, bg=PANEL)
         group.grid(row=0, column=1, sticky="w")
 
-        self.mode_buttons: dict[int | None, tk.Button] = {}
+        self.mode_buttons: dict[int | None, PillButton] = {}
         for mode, label in ((1, "×1"), (10, "×10"), (None, "Max")):
-            button = tk.Button(
+            button = PillButton(
                 group,
-                text=label,
-                command=lambda m=mode: self.set_buy_mode(m),
-                font=(FONT, 9, "bold"),
-                fg=TEXT_DIM,
-                bg=CHIP_BG,
-                activebackground=PANEL_HOVER,
-                activeforeground=GOLD_SOFT,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=14,
-                pady=4,
+                label,
+                lambda m=mode: self.set_buy_mode(m),
+                variant="chip",
+                height=26,
+                font_size=11,
+                pad_x=13,
+                bg=PANEL,
             )
             button.pack(side="left", padx=(0, 4))
             self.mode_buttons[mode] = button
 
-
-
         scroll = ScrollFrame(tab, bg=PANEL)
         scroll.grid(row=1, column=0, sticky="nsew", padx=(8, 6), pady=(0, 10))
 
-        self._button(
-            modebar, tr("Kup na co stać", "Buy what you can"), self._buy_affordable, fg=INFO
-        ).grid(row=0, column=2, padx=(14, 0), sticky="w")
+        self.buy_all_button = PillButton(
+            modebar,
+            tr("Kup na co stać", "Buy what you can"),
+            self._buy_affordable,
+            variant="chip",
+            height=28,
+            font_size=11,
+            pad_x=12,
+            icon_name="coin",
+            bg=PANEL,
+        )
+        self.buy_all_button.grid(row=0, column=2, padx=(14, 0), sticky="w")
 
         for index, upgrade in enumerate(UPGRADES):
             row = UpgradeRow(scroll.inner, self, upgrade)
-            row.grid(row=index, column=0, sticky="ew", pady=4, padx=(2, 4))
+            row.grid(row=index, column=0, sticky="ew", pady=3, padx=(6, 10))
             self.rows[upgrade.id] = row
 
     def _build_worlds_tab(self, tab: tk.Frame) -> None:
         self.world_summary = tk.Label(
-            tab, text="", font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
+            tab, text="", font=ui_font(9), fg=MUTED, bg=PANEL, anchor="w"
         )
         scroll = self._scroll_panel(tab, self.world_summary)
-        self._button(
-            tab, tr("Sklep prestiżu", "Prestige shop"), self._open_perks, fg=INFO
-        ).place(relx=1.0, y=6, anchor="ne", x=-18)
+        PillButton(
+            tab,
+            tr("Sklep prestiżu", "Prestige shop"),
+            self._open_perks,
+            variant="chip",
+            height=28,
+            font_size=11,
+            icon_name="star",
+            bg=PANEL,
+        ).place(relx=1.0, y=4, anchor="ne", x=-16)
 
         for index, world in enumerate(WORLDS):
-            row = WorldRow(scroll.inner, self, world)
-            row.grid(row=index, column=0, sticky="ew", pady=4, padx=(2, 4))
-            self.world_rows[world.id] = row
+            card = WorldCard(
+                scroll.inner,
+                self,
+                world,
+                scaled_image(
+                    f"planet_{world.id}.png", width=max(1, round(64 * UI_SCALE))
+                ),
+            )
+            card.grid(row=index, column=0, sticky="ew", pady=4, padx=(2, 4))
+            self.world_rows[world.id] = card
 
     def _daily_as_quest(self, quest: DailyQuest) -> Quest:
         """Quest dzienny w formie wiersza tej samej listy co kamienie milowe."""
@@ -7360,10 +7823,14 @@ class ClickerApp:
         if self.state.event_quest:
             entries.append((self._event_as_quest(self.state.event_quest), False))
         entries.append((WEEKLY_QUEST, True))
-        for index, (quest, _weekly) in enumerate(entries):
-            row = QuestRow(box, self._daily_as_quest(quest))
-            row.grid(row=index, column=0, sticky="ew", pady=3, padx=(2, 4))
-            self.daily_rows[quest.id] = row
+        for index, (quest, weekly) in enumerate(entries):
+            card = QuestCard(
+                box,
+                self._daily_as_quest(quest),
+                icon_name="trophy" if weekly else "target",
+            )
+            card.grid(row=index, column=0, sticky="ew", pady=3, padx=(2, 4))
+            self.daily_rows[quest.id] = card
         self._quest_day = self.state.quest_day
         if self.daily_header is not None:
             set_text(
@@ -7381,7 +7848,7 @@ class ClickerApp:
         tab.grid_rowconfigure(1, weight=1)
 
         self.quest_summary = tk.Label(
-            tab, text="", font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
+            tab, text="", font=ui_font(9), fg=MUTED, bg=PANEL, anchor="w"
         )
         self.quest_summary.grid(row=0, column=0, sticky="w", padx=16, pady=(4, 6))
 
@@ -7391,7 +7858,7 @@ class ClickerApp:
         inner.grid_columnconfigure(0, weight=1)
 
         self.daily_header = tk.Label(
-            inner, text="", font=(FONT, 10, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
+            inner, text="", font=ui_font(10, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
         )
         self.daily_header.grid(row=0, column=0, sticky="w", padx=8, pady=(6, 2))
 
@@ -7402,71 +7869,69 @@ class ClickerApp:
 
         tk.Label(
             inner, text=tr("Kamienie milowe", "Milestones"),
-            font=(FONT, 10, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w",
+            font=ui_font(10, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w",
         ).grid(row=2, column=0, sticky="w", padx=8, pady=(14, 2))
 
         for index, quest in enumerate(QUESTS):
-            row = QuestRow(inner, quest)
-            row.grid(row=index + 3, column=0, sticky="ew", pady=4, padx=(2, 4))
-            self.quest_rows[quest.id] = row
+            card = QuestCard(inner, quest)
+            card.grid(row=index + 3, column=0, sticky="ew", pady=4, padx=(2, 4))
+            self.quest_rows[quest.id] = card
 
     def _build_achievements_tab(self, tab: tk.Frame) -> None:
         self.ach_summary = tk.Label(
-            tab, text="", font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
+            tab, text="", font=ui_font(9), fg=MUTED, bg=PANEL, anchor="w"
         )
         scroll = self._scroll_panel(tab, self.ach_summary)
 
+        bonus = f"+{int(ACHIEVEMENT_BONUS * 100)}%"
         for index, achievement in enumerate(ACHIEVEMENTS):
-            row = AchievementRow(scroll.inner, achievement)
-            row.grid(row=index, column=0, sticky="ew", pady=4, padx=(2, 4))
-            self.achievement_rows[achievement.id] = row
+            card = AchievementCard(scroll.inner, achievement, bonus)
+            card.grid(row=index, column=0, sticky="ew", pady=4, padx=(2, 4))
+            self.achievement_rows[achievement.id] = card
 
     def _build_stats_tab(self, tab: tk.Frame) -> None:
-        tab.grid_columnconfigure(1, weight=1)
-
+        """Siatka kafli na tych samych powierzchniach co karty list."""
         specs = (
-            ("world", tr("Świat", "World")),
-            ("run", tr("Zebrano w tym życiu", "Earned this life")),
-            ("total", tr("Zebrano łącznie", "Earned in total")),
-            ("clicks", tr("Kliknięcia", "Clicks")),
-            ("income", tr("Dochód", "Income")),
-            ("click", tr("Za kliknięcie", "Per click")),
-            ("mult", tr("Mnożnik globalny", "Global multiplier")),
-            ("prestige", tr("Punkty prestiżu", "Rebirth points")),
-            ("ach", tr("Osiągnięcia", "Achievements")),
-            ("quests", tr("Questy", "Quests")),
-            ("purchases", tr("Kupione ulepszenia", "Upgrades bought")),
-            ("time", tr("Czas gry", "Playtime")),
+            ("world", tr("Świat", "World"), "planet"),
+            ("run", tr("Zebrano w tym życiu", "Earned this life"), "coin"),
+            ("total", tr("Zebrano łącznie", "Earned in total"), "bank"),
+            ("clicks", tr("Kliknięcia", "Clicks"), "target"),
+            ("income", tr("Dochód", "Income"), "chart"),
+            ("click", tr("Za kliknięcie", "Per click"), "bolt"),
+            ("mult", tr("Mnożnik globalny", "Global multiplier"), "gear"),
+            ("prestige", tr("Punkty prestiżu", "Rebirth points"), "star"),
+            ("ach", tr("Osiągnięcia", "Achievements"), "trophy"),
+            ("quests", tr("Questy", "Quests"), "scroll"),
+            ("purchases", tr("Kupione ulepszenia", "Upgrades bought"), "check"),
+            ("time", tr("Czas gry", "Playtime"), "hourglass"),
         )
 
-        for row, (key, label) in enumerate(specs):
-            tk.Label(
-                tab, text=label, font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
-            ).grid(row=row, column=0, sticky="w", padx=(18, 12), pady=5)
-            value = tk.StringVar(value="-")
-            self.stat_vars[key] = value
-            tk.Label(
-                tab, textvariable=value, font=(FONT, 10, "bold"), fg=TEXT, bg=PANEL, anchor="e"
-            ).grid(row=row, column=1, sticky="e", padx=(0, 18), pady=5)
+        for column in (0, 1):
+            tab.grid_columnconfigure(column, weight=1, uniform="stats")
+        for index, (key, label, icon) in enumerate(specs):
+            card = StatCard(tab, label, icon)
+            card.grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="nsew",
+                padx=(16, 6) if index % 2 == 0 else (6, 16),
+                pady=(14, 5) if index < 2 else 5,
+            )
+            self.stat_cards[key] = card
 
     # --- gracze: profil i ranking ---
 
-    def _segment(self, parent: tk.Misc, text: str, command: Callable[[], None]) -> tk.Button:
-        return tk.Button(
+    def _segment(self, parent: tk.Misc, text: str, command: Callable[[], None]) -> PillButton:
+        """Przełącznik w zakładce Gracze: ten sam chip co tryby w liście ulepszeń."""
+        return PillButton(
             parent,
-            text=text,
-            command=command,
-            font=(FONT, 9),
-            fg=MUTED,
+            text,
+            command,
+            variant="chip",
+            height=28,
+            font_size=11,
+            pad_x=14,
             bg=PANEL,
-            activebackground=CHIP_BG,
-            activeforeground=GOLD_SOFT,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            padx=10,
-            pady=5,
         )
 
     def _build_players_tab(self, tab: tk.Frame) -> None:
@@ -7483,7 +7948,7 @@ class ClickerApp:
             button.pack(side="left", padx=(0, 6))
             self.players_buttons[key] = button
         self.players_note = tk.Label(
-            bar, text="", font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="e"
+            bar, text="", font=ui_font(8), fg=MUTED, bg=PANEL, anchor="e"
         )
         self.players_note.pack(side="right")
 
@@ -7521,52 +7986,56 @@ class ClickerApp:
         self._avatar_phase = 0
         self._avatar_job = None
         self._paint_avatar()
-        self._animate_avatar()
         self.profile_name = tk.Label(
             head, text=tr("Grasz bez konta", "Playing without an account"),
-            font=(FONT, 14, "bold"), fg=TEXT, bg=PANEL, anchor="w"
+            font=ui_font(16, "bold"), fg=TEXT, bg=PANEL, anchor="w"
         )
         self.profile_name.grid(row=0, column=1, sticky="w")
         self.profile_since = tk.Label(
-            head, text="", font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="w"
+            head, text="", font=ui_font(10), fg=MUTED, bg=PANEL, anchor="w"
         )
         self.profile_since.grid(row=1, column=1, sticky="w")
         self.profile_badges = tk.Frame(head, bg=PANEL)
         self.profile_badges.grid(row=0, column=2, rowspan=2, sticky="e")
-        self._button(
-            head, tr("Kosmetyki ✦", "Cosmetics ✦"), self._open_cosmetics, fg=GOLD
+        PillButton(
+            head, tr("Kosmetyki", "Cosmetics"), self._open_cosmetics,
+            variant="chip", height=28, font_size=11, icon_name="star", bg=PANEL,
         ).grid(row=2, column=0, columnspan=3, sticky="e", pady=(4, 0))
 
         scroll = ScrollFrame(parent, bg=PANEL)
         scroll.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=(0, 4))
         box = scroll.inner
-        box.grid_columnconfigure(1, weight=1)
+        for column in (0, 1):
+            box.grid_columnconfigure(column, weight=1, uniform="profile")
 
         specs = (
-            ("coins", tr("Monety", "Coins")),
-            ("gems", tr("Gemy", "Gems")),
-            ("rebirths", tr("Rebirthy", "Rebirths")),
-            ("rank", tr("Pozycja w rankingu", "Leaderboard position")),
-            ("clicks", tr("Kliknięcia", "Clicks")),
-            ("time", tr("Czas gry", "Playtime")),
-            ("worlds", tr("Światy", "Worlds")),
-            ("ach", tr("Osiągnięcia", "Achievements")),
+            ("coins", tr("Monety", "Coins"), "coin"),
+            ("gems", tr("Gemy", "Gems"), "star"),
+            ("rebirths", tr("Rebirthy", "Rebirths"), "flame"),
+            ("rank", tr("Pozycja w rankingu", "Leaderboard position"), "trophy"),
+            ("clicks", tr("Kliknięcia", "Clicks"), "target"),
+            ("time", tr("Czas gry", "Playtime"), "hourglass"),
+            ("worlds", tr("Światy", "Worlds"), "planet"),
+            ("ach", tr("Osiągnięcia", "Achievements"), "check"),
         )
-        for index, (key, label) in enumerate(specs):
-            tk.Label(
-                box, text=label, font=(FONT, 9), fg=MUTED, bg=PANEL, anchor="w"
-            ).grid(row=index, column=0, sticky="w", padx=(14, 12), pady=4)
-            value = tk.StringVar(value="-")
-            self.profile_vars[key] = value
-            tk.Label(
-                box, textvariable=value, font=(FONT, 10, "bold"), fg=TEXT, bg=PANEL, anchor="e"
-            ).grid(row=index, column=1, sticky="e", padx=(0, 16), pady=4)
+        for index, (key, label, icon) in enumerate(specs):
+            card = StatCard(box, label, icon)
+            card.grid(
+                row=index // 2,
+                column=index % 2,
+                sticky="nsew",
+                padx=(14, 5) if index % 2 == 0 else (5, 14),
+                pady=4,
+            )
+            self.profile_cards[key] = card
 
         self.profile_note = tk.Label(
-            box, text="", font=(FONT, 8), fg="#5c6784", bg=PANEL, anchor="w",
+            box, text="", font=ui_font(8), fg="#5c6784", bg=PANEL, anchor="w",
             wraplength=380, justify="left",
         )
-        self.profile_note.grid(row=len(specs), column=0, columnspan=2, sticky="w", padx=14, pady=(10, 8))
+        self.profile_note.grid(
+            row=len(specs) // 2, column=0, columnspan=2, sticky="w", padx=14, pady=(10, 8)
+        )
 
         self._render_profile(None, None)
 
@@ -7584,7 +8053,7 @@ class ClickerApp:
             button.pack(side="left", padx=(0, 6))
             self.board_sort_buttons[key] = button
         self.board_stamp = tk.Label(
-            bar, text="", font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="e"
+            bar, text="", font=ui_font(8), fg=MUTED, bg=PANEL, anchor="e"
         )
         self.board_stamp.pack(side="right")
 
@@ -7594,26 +8063,17 @@ class ClickerApp:
         self.board_rows.grid_columnconfigure(0, weight=1)
 
         self.board_me = tk.Label(
-            parent, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
+            parent, text="", font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
         )
         self.board_me.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 8))
         self._update_segments()
 
     def _update_segments(self) -> None:
+        """Aktywny przełącznik jest złoty — jak aktywny tryb zakupu w ulepszeniach."""
         for key, button in self.players_buttons.items():
-            active = key == self._players_view
-            button.configure(
-                fg=GOLD_SOFT if active else MUTED,
-                bg=CHIP_BG if active else PANEL,
-                font=(FONT, 9, "bold") if active else (FONT, 9),
-            )
+            button.set_active(key == self._players_view)
         for key, button in self.board_sort_buttons.items():
-            active = key == self._board_sort
-            button.configure(
-                fg=GOLD_SOFT if active else MUTED,
-                bg=CHIP_BG if active else PANEL,
-                font=(FONT, 9, "bold") if active else (FONT, 9),
-            )
+            button.set_active(key == self._board_sort)
 
     def _show_players(self, key: str) -> None:
         self._players_view = key
@@ -7767,7 +8227,7 @@ class ClickerApp:
         else:
             tk.Label(
                 self.profile_badges, text=tr("brak odznak", "no badges"),
-                font=(FONT, 8), fg="#5c6784", bg=PANEL,
+                font=ui_font(8), fg="#5c6784", bg=PANEL,
             ).pack(side="left")
 
         board = board if isinstance(board, dict) else {}
@@ -7779,18 +8239,19 @@ class ClickerApp:
             total = int(as_number(board.get("total"))) or len(board.get("players") or [])
             if position > 0:
                 rank = f"{position} / {total}" if total else str(position)
-        self.profile_vars["coins"].set(fmt(as_number(data.get("coins"))))
+        cards = self.profile_cards
+        cards["coins"].set_value(fmt(as_number(data.get("coins"))))
         if other:
             other_gems = as_number(data.get("gems"), -1)
-            self.profile_vars["gems"].set(f"✦ {fmt(other_gems)}" if other_gems >= 0 else "—")
+            cards["gems"].set_value(f"✦ {fmt(other_gems)}" if other_gems >= 0 else "—")
         else:
-            self.profile_vars["gems"].set(f"✦ {fmt(self.state.gems)}")
-        self.profile_vars["rebirths"].set(str(int(as_number(data.get("rebirths")))))
-        self.profile_vars["rank"].set(rank)
-        self.profile_vars["clicks"].set(fmt(as_number(stats.get("clicks"))))
-        self.profile_vars["time"].set(self._playtime_text(as_number(stats.get("playtime"))))
-        self.profile_vars["worlds"].set(str(int(as_number(stats.get("worlds")))))
-        self.profile_vars["ach"].set(str(int(as_number(stats.get("achievements")))))
+            cards["gems"].set_value(f"✦ {fmt(self.state.gems)}")
+        cards["rebirths"].set_value(str(int(as_number(data.get("rebirths")))))
+        cards["rank"].set_value(rank)
+        cards["clicks"].set_value(fmt(as_number(stats.get("clicks"))))
+        cards["time"].set_value(self._playtime_text(as_number(stats.get("playtime"))))
+        cards["worlds"].set_value(str(int(as_number(stats.get("worlds")))))
+        cards["ach"].set_value(str(int(as_number(stats.get("achievements")))))
 
         if other:
             note = tr(
@@ -7823,9 +8284,7 @@ class ClickerApp:
             self._cosmetic_cache = cache
         key = (name, shrink)
         if key not in cache:
-            art = load_image(name, cache=False)
-            if art is not None and shrink > 1:
-                art = art.subsample(shrink, shrink)
+            art = scaled_image(name, shrink)
             cache[key] = art
         return cache[key]
 
@@ -7934,24 +8393,30 @@ class ClickerApp:
             self._avatar_top_item, image=self._avatar_top if self._avatar_top is not None else ""
         )
 
-    def _animate_avatar(self) -> None:
+    def _avatar_step(self, _dt: float) -> bool:
         """Klatki tła awatara; pauza, gdy nikt nie patrzy na profil."""
-        self._avatar_job = None
         canvas = getattr(self, "avatar_canvas", None)
         if canvas is None:
-            return
+            return True
         try:
             if not canvas.winfo_exists():
-                return
+                return True
         except tk.TclError:
-            return
+            return True
         animated = bool(self.state.settings.get("animations", True))
         frames = getattr(self, "_avatar_frames", [])
-        if animated and len(frames) > 1:
-            if getattr(self, "_current_tab", "") == "players" and self._players_view == "profile":
+        if (
+            animated
+            and len(frames) > 1
+            and getattr(self, "_current_tab", "") == "players"
+            and self._players_view == "profile"
+        ):
+            try:
                 self._avatar_phase = (self._avatar_phase + 1) % len(frames)
                 canvas.itemconfigure(self._avatar_bg_item, image=frames[self._avatar_phase])
-        self._avatar_job = self.root.after(150 if animated else 600, self._animate_avatar)
+            except tk.TclError:
+                return True
+        return True
 
     def _open_cosmetics(self) -> None:
         """Sklep kosmetyków za gemy: portrety, nakładki i animowane tła."""
@@ -7965,36 +8430,32 @@ class ClickerApp:
 
         body = tk.Frame(window, bg=PANEL)
         body.pack(padx=18, pady=(12, 14), fill="both", expand=True)
+        # siatka: nagłówek i nota mają stałą wysokość, lista bierze resztę,
+        # a pasek zakładek z „Zamknij” ma własny, nieprzezroczysty wiersz
+        body.grid_columnconfigure(0, weight=1)
+        body.grid_rowconfigure(2, weight=1)
 
-        head = tk.Frame(body, bg=PANEL)
-        head.pack(fill="x")
-        tk.Label(
-            head, text=tr("Sklep kosmetyczny", "Cosmetics shop"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(side="left")
-        gems_label = tk.Label(
-            head, text="", font=(FONT, 12, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=12, pady=3
-        )
-        gems_label.pack(side="right")
-
-        tk.Label(
+        header = ui_rows.DialogHeader(
             body,
-            text=tr(
+            tr("Sklep kosmetyczny", "Cosmetics shop"),
+            tr(
                 "Gemy zdobywasz za rebirthy (1 za punkt prestiżu), osiągnięcia (+2) "
                 "i złote monety (+1). Kupione przedmioty zostają na stałe.",
                 "Earn gems from rebirths (1 per rebirth point), achievements (+2) "
                 "and golden coins (+1). Bought items are yours forever.",
             ),
-            font=(FONT, 8), fg=MUTED, bg=PANEL, wraplength=750,
-            justify="left", anchor="w",
-        ).pack(fill="x", pady=(4, 8))
+            "gift",
+            accent=GOLD,
+            chip=f"✦ {fmt(self.state.gems)}",
+        )
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
 
         scroll = ScrollFrame(body, bg=PANEL)
-        scroll.pack(fill="both", expand=True)
+        scroll.grid(row=2, column=0, sticky="nsew")
         grid = scroll.inner
         grid.grid_columnconfigure(0, weight=1)
 
-        cards: list[tuple[Cosmetic, tk.Label, tk.Button]] = []
+        cards: list[tuple[Cosmetic, ui_rows.CosmeticCard]] = []
         view = {"tab": "shop"}
 
         def switch(tab: str) -> None:
@@ -8003,8 +8464,12 @@ class ClickerApp:
             view["tab"] = tab
             render()
 
-        bar = tk.Frame(body, bg=PANEL)
-        bar.pack(fill="x", pady=(0, 6))
+        # kreska oddziela listę od stopki — pod paskiem nic nie prześwituje
+        tk.Frame(body, bg=LINE, height=1).grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        footer = tk.Frame(body, bg=PANEL)
+        footer.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+        bar = tk.Frame(footer, bg=PANEL)
+        bar.pack(side="left")
         shop_tab = self._button(bar, tr("Sklep", "Shop"), lambda: switch("shop"))
         shop_tab.pack(side="left")
         inv_tab = self._button(
@@ -8013,7 +8478,7 @@ class ClickerApp:
         inv_tab.pack(side="left", padx=(6, 0))
 
         def paint() -> None:
-            gems_label.configure(text=f"✦ {fmt(self.state.gems)}")
+            header.set_chip(f"✦ {fmt(self.state.gems)}")
             owned_total = sum(1 for item in COSMETICS if self.state.owns_cosmetic(item))
             inv_tab.configure(
                 text=tr(f"Ekwipunek ({owned_total})", f"Inventory ({owned_total})"),
@@ -8021,32 +8486,24 @@ class ClickerApp:
             )
             shop_tab.configure(fg=GOLD if view["tab"] == "shop" else MUTED)
             in_inventory = view["tab"] == "inventory"
-            for item, status, button in cards:
+            for item, card in cards:
                 owned = self.state.owns_cosmetic(item)
                 equipped = self.state.equipped(item.kind) is item
                 if equipped:
-                    set_text(status, tr("założone", "equipped"))
-                    status.configure(fg=GOLD_SOFT)
+                    card.set_status(tr("założone", "equipped"), GOLD_SOFT)
                     if item.kind == "avatar":
-                        set_text(button, tr("Założony", "In use"))
-                        button.configure(state="disabled", fg=MUTED)
+                        card.set_action(tr("Założony", "In use"), MUTED, enabled=False)
                     else:
-                        set_text(button, tr("Zdejmij", "Remove"))
-                        button.configure(state="normal", fg=INFO)
+                        card.set_action(tr("Zdejmij", "Remove"), INFO)
                 elif owned:
-                    set_text(status, tr("kupione", "owned"))
-                    status.configure(fg=INFO)
-                    set_text(button, tr("Załóż", "Equip"))
-                    button.configure(state="normal", fg=GOLD)
+                    card.set_status(tr("kupione", "owned"), INFO)
+                    card.set_action(tr("Załóż", "Equip"), GOLD)
                 elif in_inventory:
                     continue
                 else:
-                    set_text(status, f"{item.price} ✦")
-                    status.configure(fg=MUTED)
-                    set_text(button, tr("Kup", "Buy"))
-                    button.configure(
-                        state="normal" if self.state.gems >= item.price else "disabled",
-                        fg=GOLD,
+                    card.set_status(f"{item.price} ✦", MUTED)
+                    card.set_action(
+                        tr("Kup", "Buy"), GOLD, enabled=self.state.gems >= item.price
                     )
 
         def act(item: Cosmetic) -> None:
@@ -8081,16 +8538,13 @@ class ClickerApp:
                 self._toast(message)
 
         def build_card(parent: tk.Misc, item: Cosmetic, row: int, column: int) -> None:
-            frame = tk.Frame(
-                parent, bg=CARD, highlightthickness=1, highlightbackground=LINE
-            )
-            frame.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
-            frame.grid_columnconfigure(0, weight=1)
-
+            card = ui_rows.CosmeticCard(parent, loc(item.name, item.en), lambda i=item: act(i))
+            card.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
+            size = ui_rows.CosmeticCard.PREVIEW
             preview = tk.Canvas(
-                frame, width=96, height=96, bg=CARD, highlightthickness=0, bd=0, cursor="hand2"
+                card, width=size, height=size, bg=ui_rows.CosmeticCard.WELL,
+                highlightthickness=0, bd=0, cursor="hand2",
             )
-            preview.grid(row=0, column=0, columnspan=2, padx=8, pady=(9, 3))
             bg_id = item.id if item.kind == "bg" else str(self.state.look.get("bg") or "")
             avatar_id = (
                 item.id if item.kind == "avatar" else str(self.state.look.get("avatar") or DEFAULT_AVATAR)
@@ -8108,29 +8562,22 @@ class ClickerApp:
                 item.id if item.kind == "pet" else str(self.state.look.get("pet") or "")
             )
             preview.arts = self._compose_avatar(  # type: ignore[attr-defined]
-                preview, 96, bg_id, avatar_id, overlay_id, held_id, aura_id, pet_id
+                preview, size, bg_id, avatar_id, overlay_id, held_id, aura_id, pet_id
             )
+            card.mount_preview(preview)
+            preview.bind("<Button-1>", lambda _e, i=item: act(i))
+            cards.append((item, card))
 
-            name = tk.Label(
-                frame, text=loc(item.name, item.en), font=(FONT, 9, "bold"),
-                fg=TEXT, bg=CARD, anchor="w",
-            )
-            name.grid(row=1, column=0, sticky="w", padx=(10, 4))
-            status = tk.Label(
-                frame, text="", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD, anchor="e"
-            )
-            status.grid(row=1, column=1, sticky="e", padx=(0, 10))
-            button = self._button(frame, "", lambda i=item: act(i), fg=GOLD)
-            button.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=(6, 9))
-            cards.append((item, status, button))
-            for widget in (preview, name):
-                widget.bind("<Button-1>", lambda _e, i=item: act(i))
+        # liczba kolumn kart zależy od szerokości listy — przy wąskim oknie
+        # ostatnia kolumna nie może wyjeżdżać za krawędź paska przewijania
+        columns = {"count": 4}
 
         def render() -> None:
             cards.clear()
             for child in grid.winfo_children():
                 child.destroy()
             in_inventory = view["tab"] == "inventory"
+            count = columns["count"]
             row = 0
             for kind, label_pl, label_en in COSMETIC_KINDS:
                 items = cosmetic_kind_ids(kind)
@@ -8141,17 +8588,16 @@ class ClickerApp:
                 heading = tr(label_pl, label_en)
                 if in_inventory:
                     heading = f"{heading} · {len(items)}"
-                tk.Label(
-                    grid, text=heading, font=(FONT, 11, "bold"),
-                    fg=GOLD_SOFT, bg=PANEL, anchor="w",
-                ).grid(row=row, column=0, sticky="w", padx=12, pady=(14, 2))
+                ui_rows.SettingsHeader(grid, heading, bg=PANEL).grid(
+                    row=row, column=0, sticky="ew", padx=(6, 0), pady=(14, 2)
+                )
                 row += 1
                 holder = tk.Frame(grid, bg=PANEL)
                 holder.grid(row=row, column=0, sticky="ew", padx=6)
-                for column in range(4):
+                for column in range(count):
                     holder.grid_columnconfigure(column, weight=1, uniform="cosmetic")
                 for index, item in enumerate(items):
-                    build_card(holder, item, index // 4, index % 4)
+                    build_card(holder, item, index // count, index % count)
                 row += 1
             if in_inventory and not cards:
                 tk.Label(
@@ -8160,15 +8606,37 @@ class ClickerApp:
                         "Ekwipunek jest pusty — kup przedmioty w sklepie, a pojawią się tutaj.",
                         "Your inventory is empty — buy items in the shop and they will appear here.",
                     ),
-                    font=(FONT, 9), fg=MUTED, bg=PANEL, wraplength=700, justify="left",
+                    font=ui_font(9), fg=MUTED, bg=PANEL, wraplength=700, justify="left",
                     anchor="w",
                 ).grid(row=row, column=0, sticky="w", padx=14, pady=16)
             paint()
 
         render()
-        self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
-            anchor="e", pady=(10, 0)
+        self._button(footer, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
+            side="right"
         )
+
+        def fit_columns() -> None:
+            """Nota zawija się do szerokości listy, a kolumny kart dobierają 2–4."""
+            inner = scroll.canvas.winfo_width()
+            if inner <= 1:
+                return
+            # karta potrzebuje ~170 px, inaczej nazwa i cena się ucinają
+            min_card = max(120, round(168 * UI_SCALE))
+            count = max(2, min(4, inner // min_card))
+            if count != columns["count"]:
+                columns["count"] = count
+                render()
+
+        resize_job = {"id": None}
+
+        def schedule_fit(_event: tk.Event | None = None) -> None:
+            if resize_job["id"] is not None:
+                window.after_cancel(resize_job["id"])
+            resize_job["id"] = window.after(140, fit_columns)
+
+        scroll.canvas.bind("<Configure>", schedule_fit, add="+")
+        window.after(60, fit_columns)
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
@@ -8193,7 +8661,7 @@ class ClickerApp:
                     "Ranking jest jeszcze pusty — pojawi się, gdy pierwsze konta zapiszą postęp.",
                     "The leaderboard is empty — it will appear once accounts start saving progress.",
                 ),
-                font=(FONT, 9), fg=MUTED, bg=PANEL, justify="left", wraplength=360, anchor="w",
+                font=ui_font(9), fg=MUTED, bg=PANEL, justify="left", wraplength=360, anchor="w",
             ).grid(row=0, column=0, sticky="w", padx=14, pady=14)
         for index, player in enumerate(players):
             self._board_row(player, index, me_name, sort)
@@ -8225,47 +8693,17 @@ class ClickerApp:
                 )
             )
 
-    def _paint_tree(self, widget: tk.Misc, color: str) -> None:
-        """Maluje wiersz rankingu wraz z dziećmi (podświetlenie po najechaniu)."""
-        try:
-            widget.configure(bg=color)
-        except tk.TclError:  # pragma: no cover - widget bez tła
-            pass
-        for child in widget.winfo_children():
-            self._paint_tree(child, color)
-
     def _board_row(self, player: dict, index: int, me_name: str, sort: str) -> None:
+        """Wiersz rankingu jako karta — ten sam szkło i monotyp co listy."""
         display = str(player.get("name") or "?")
         mine = bool(me_name) and display == me_name
-        base = ROW_READY if mine else ROW_BG
         # ranga z serwera, a gdy jej brak — pozycja na liście
         rank = int(as_number(player.get("rank"))) or index + 1
-        row = tk.Frame(
-            self.board_rows, bg=base, highlightthickness=1,
-            highlightbackground="#3b4f7a" if mine else LINE, cursor="hand2",
-        )
-        row.grid(row=index, column=0, sticky="ew", pady=2, padx=(0, 4))
-        row.grid_columnconfigure(2, weight=1)
-        tk.Label(
-            row, text=f"{rank}.", font=(FONT, 9, "bold"),
-            fg=GOLD_SOFT if index < 3 else MUTED, bg=base, width=3, anchor="e",
-        ).grid(row=0, column=0, padx=(8, 6), pady=6)
-        badge_box = tk.Frame(row, bg=base)
-        badge_box.grid(row=0, column=1, sticky="w", padx=(0, 6))
         look = player.get("look") if isinstance(player.get("look"), dict) else {}
-        thumb = tk.Canvas(
-            badge_box, width=48, height=48, bg=base, highlightthickness=0, bd=0
-        )
-        thumb.pack(side="left", padx=(0, 7), pady=2)
-        thumb.arts = self._compose_avatar(  # type: ignore[attr-defined]
-            thumb,
-            48,
-            str(look.get("bg") or ""),
-            str(look.get("avatar") or DEFAULT_AVATAR),
-            str(look.get("overlay") or ""),
-            str(look.get("held") or ""),
-            str(look.get("aura") or ""),
-            str(look.get("pet") or ""),
+        value = (
+            fmt(as_number(player.get("coins")))
+            if sort == "coins"
+            else str(int(as_number(player.get("rebirths"))))
         )
         # serwer może przysłać tekst zamiast listy — wtedy nie iterujemy liter
         badges = player.get("badges")
@@ -8273,34 +8711,50 @@ class ClickerApp:
             badges = [badges]
         if not isinstance(badges, list):
             badges = []
-        for badge in badges:
-            if isinstance(badge, str) and badge:
-                BadgePill(badge_box, badge, bg=base, compact=True).pack(side="left", padx=(0, 3))
-        tk.Label(
-            row, text=display, font=(FONT, 9, "bold"), fg=TEXT if mine else TEXT_DIM,
-            bg=base, anchor="w",
-        ).grid(row=0, column=2, sticky="w")
-        value = (
-            fmt(as_number(player.get("coins")))
-            if sort == "coins"
-            else str(int(as_number(player.get("rebirths"))))
+        glyphs = [
+            str(BADGES.get(badge, (badge, "★", CHIP_BG, TEXT, LINE))[1])
+            for badge in badges
+            if isinstance(badge, str) and badge
+        ]
+        row = BoardRow(
+            self.board_rows,
+            rank,
+            display,
+            value,
+            mine,
+            glyphs,
+            self._compose_player_avatar,
+            look,
+            lambda name=display: self._open_other_profile(name),
         )
-        tk.Label(
-            row, text=value, font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=base, anchor="e"
-        ).grid(row=0, column=3, sticky="e", padx=(8, 10))
+        row.grid(row=index, column=0, sticky="ew", pady=2, padx=(0, 4))
 
-        hover = mix(base, "#ffffff", 0.06)
-
-        def bind_tree(widget: tk.Misc) -> None:
-            widget.bind("<Button-1>", lambda _e: self._open_other_profile(display))
-            widget.bind("<Enter>", lambda _e: self._paint_tree(row, hover))
-            widget.bind("<Leave>", lambda _e: self._paint_tree(row, base))
-            for child in widget.winfo_children():
-                bind_tree(child)
-
-        bind_tree(row)
+    def _compose_player_avatar(
+        self, canvas: tk.Canvas, size: int, look: dict
+    ) -> list[tk.PhotoImage]:
+        """Portret gracza z rankingu — te same warstwy kosmetyków co w profilu."""
+        return self._compose_avatar(
+            canvas,
+            size,
+            str(look.get("bg") or ""),
+            str(look.get("avatar") or DEFAULT_AVATAR),
+            str(look.get("overlay") or ""),
+            str(look.get("held") or ""),
+            str(look.get("aura") or ""),
+            str(look.get("pet") or ""),
+        )
 
     # --- ustawienia ---
+
+    # ikony sekcji ustawień (te same glify co w pozostałych zakładkach)
+    SETTING_ICONS = {
+        "sound": "speaker",
+        "music": "music",
+        "animations": "bolt",
+        "autosave": "save",
+        "auto_update": "refresh",
+        "beta": "flask",
+    }
 
     def _build_settings_tab(self, tab: tk.Frame) -> None:
         tab.grid_columnconfigure(0, weight=1)
@@ -8379,238 +8833,364 @@ class ClickerApp:
         self._settings_info(box, row)
 
     def _settings_header(self, parent: tk.Misc, row: int, title: str) -> int:
-        tk.Label(
-            parent, text=title, font=(FONT, 10, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
-        ).grid(row=row, column=0, sticky="w", padx=8, pady=(14, 4))
+        header = ui_rows.SettingsHeader(parent, title, bg=PANEL)
+        header.grid(row=row, column=0, sticky="ew", padx=(4, 10), pady=(16, 2))
         return row + 1
 
-    def _settings_card(self, parent: tk.Misc, row: int) -> tk.Frame:
-        card = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-        card.grid(row=row, column=0, sticky="ew", pady=4, padx=(2, 6))
-        card.grid_columnconfigure(0, weight=1)
+    def _settings_card(
+        self,
+        parent: tk.Misc,
+        row: int,
+        title: str = "",
+        desc: str = "",
+        icon_name: str = "",
+        value: str = "",
+        height: int | None = None,
+    ) -> ui_rows.SettingsCard:
+        """Karta ustawień na tej samej powierzchni co listy w pozostałych zakładkach."""
+        card = ui_rows.SettingsCard(parent, title, desc, icon_name, value, height)
+        card.grid(row=row, column=0, sticky="ew", padx=(10, 10), pady=3)
         return card
 
     def _settings_toggle(self, parent: tk.Misc, row: int, title: str, desc: str, key: str) -> int:
-        card = self._settings_card(parent, row)
-        tk.Label(
-            card, text=title, font=(FONT, 10, "bold"), fg=TEXT, bg=PANEL, anchor="w"
-        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(10, 0))
-        tk.Label(
-            card, text=desc, font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="w"
-        ).grid(row=1, column=0, sticky="w", padx=(14, 10), pady=(1, 10))
-
+        card = self._settings_card(
+            parent, row, title, desc, self.SETTING_ICONS.get(key, "gear")
+        )
         switch = ToggleSwitch(
             card,
             bool(self.state.settings.get(key, True)),
             lambda value, name=key: self._on_setting(name, value),
         )
-        switch.grid(row=0, column=1, rowspan=2, padx=(0, 12))
+        card.mount(switch)
         self.setting_switches[key] = switch
         return row + 1
 
     def _settings_scale(self, parent: tk.Misc, row: int) -> int:
         """Skala interfejsu — dla małych ekranów i powiększenia Windows."""
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(0, weight=1)
-        tk.Label(
-            card, text=tr("Skala interfejsu", "Interface scale"),
-            font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL, anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(10, 0))
-        tk.Label(
-            card,
-            text=tr(
+        card = self._settings_card(
+            parent,
+            row,
+            tr("Skala interfejsu", "Interface scale"),
+            tr(
                 "Okno dopasowuje się też do rozdzielczości ekranu — mniejsza skala "
                 "pomaga na 1366×768 i przy powiększeniu Windows.",
                 "The window also fits the screen — a smaller scale helps on 1366×768 "
                 "and with Windows display scaling.",
             ),
-            font=(FONT, 8), fg=MUTED, bg=PANEL, anchor="w", justify="left", wraplength=430,
-        ).grid(row=1, column=0, sticky="w", padx=(14, 10), pady=(1, 10))
-
+            "screen",
+            height=122,
+        )
         bar = tk.Frame(card, bg=PANEL)
-        bar.grid(row=0, column=1, rowspan=2, padx=(0, 12))
         self.scale_buttons = {}
         current = int(round(ui_scale(self.state.settings) * 100))
         for value in UI_SCALES:
-            active = value == current
-            button = tk.Button(
+            button = PillButton(
                 bar,
-                text=f"{value}%",
-                command=lambda v=value: self._set_ui_scale(v),
-                font=(FONT, 9, "bold") if active else (FONT, 9),
-                fg="#101828" if active else TEXT_DIM,
-                bg=GOLD if active else CHIP_BG,
-                activebackground=GOLD_SOFT if active else PANEL_HOVER,
-                activeforeground="#101828" if active else TEXT_DIM,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=10,
-                pady=4,
+                f"{value}%",
+                lambda v=value: self._set_ui_scale(v),
+                variant="chip",
+                height=28,
+                font_size=11,
+                bg=PANEL,
             )
             button.pack(side="left", padx=(0, 6))
+            button.set_active(value == current)
             self.scale_buttons[value] = button
+        card.mount_body(bar)
         return row + 1
 
     def _set_ui_scale(self, value: int) -> None:
-        """Zapisuje skalę, wychodzi z pełnego ekranu i przelicza okno."""
-        self.state.settings["ui_scale"] = int(value)
+        """Skaluje GUI (fonty, panele, grafiki), nie ruszając okna ani trybu."""
+        global UI_SCALE
+        value = max(UI_SCALES[0], min(UI_SCALES[-1], int(value)))
+        old = UI_SCALE
+        UI_SCALE = value / 100.0
+        ui_rows.set_scale(UI_SCALE)
+        self.state.settings["ui_scale"] = value
         save_state(self.state)
-        # Pełny ekran ignoruje geometry — bez tego kliknięcie skali nic nie robiło.
-        try:
-            if self.root.attributes("-fullscreen"):
-                self.root.attributes("-fullscreen", False)
-        except tk.TclError:
-            pass
-        width, height = self._window_size()
-        self.root.geometry(f"{width}x{height}")
+        if abs(old - UI_SCALE) > 1e-6:
+            self._rescale_fonts(old, UI_SCALE)
+            self._rescale_ui_images()
+        # wymuś przeliczenie układu — panele i nagłówek zależą od skali
         self._size = (0, 0)
         self._layout()
-        for scale, button in getattr(self, "scale_buttons", {}).items():
-            active = scale == int(value)
-            button.configure(
-                fg="#101828" if active else TEXT_DIM,
-                bg=GOLD if active else CHIP_BG,
-                activebackground=GOLD_SOFT if active else PANEL_HOVER,
+        # baner mógł zmienić wysokość, więc planetę dobierz do nowego rozmiaru
+        self._refresh_world_planet()
+        for scale_value, button in getattr(self, "scale_buttons", {}).items():
+            button.set_active(scale_value == value)
+        self._toast(tr(f"Skala interfejsu: {value}%", f"Interface scale: {value}%"))
+
+    def _rescale_fonts(self, old: float, new: float) -> None:
+        """Przelicza istniejące fonty na nową skalę (stosunkiem, bez dryfu)."""
+        if not old or abs(old - new) < 1e-6:
+            return
+        ratio = new / old
+        families = (FONT, FONT_MONO, FONT_DISPLAY)
+
+        def resize(spec: str) -> tuple | None:
+            try:
+                parts = self.root.tk.splitlist(str(spec))
+            except tk.TclError:
+                return None
+            if len(parts) < 2 or str(parts[0]) not in families:
+                return None
+            try:
+                size = int(float(parts[1]))
+            except ValueError:
+                return None
+            rest = tuple(str(part) for part in parts[2:])
+            # rodzina zostaje ta sama — monotyp licznika też ma się skalować
+            return (str(parts[0]), max(6, int(round(size * ratio))), *rest)
+
+        def walk(widget: tk.Misc) -> None:
+            for child in widget.winfo_children():
+                walk(child)
+            if isinstance(
+                widget,
+                (
+                    BuyButton,
+                    CardRow,
+                    GoldSlider,
+                    PillButton,
+                    TabButton,
+                    ToggleSwitch,
+                    ui_rows.SettingsHeader,
+                ),
+            ):
+                widget.apply_ui_scale()
+            try:
+                spec = widget.cget("font")
+            except (tk.TclError, AttributeError):
+                spec = ""
+            if spec:
+                font = resize(spec)
+                if font is not None:
+                    try:
+                        widget.configure(font=font)
+                    except tk.TclError:
+                        pass
+            if isinstance(widget, tk.Canvas):
+                for item in widget.find_all():
+                    try:
+                        if widget.type(item) != "text":
+                            continue
+                        font = resize(widget.itemcget(item, "font"))
+                        if font is not None:
+                            widget.itemconfigure(item, font=font)
+                    except tk.TclError:
+                        continue
+
+        walk(self.root)
+
+    def _rescale_ui_images(self) -> None:
+        """Przelicza grafiki nagłówka i planet na nową skalę."""
+        self._logo_art = scaled_image("logo.png", width=max(1, round(96 * UI_SCALE)))
+        if self._logo_item is not None and self._logo_art is not None:
+            self.backdrop.itemconfigure(self._logo_item, image=self._logo_art)
+        self._title_art = scaled_image("wordmark.png", width=max(1, round(320 * UI_SCALE)))
+        if self._title_item is not None and self._title_art is not None:
+            self.backdrop.itemconfigure(self._title_item, image=self._title_art)
+        for world_id, card in self.world_rows.items():
+            card.set_art(
+                scaled_image(
+                    f"planet_{world_id}.png", width=max(1, round(64 * UI_SCALE))
+                )
             )
-        self._toast(
-            tr(
-                f"Skala interfejsu: {value}% (tryb okienkowy)",
-                f"Interface scale: {value}% (windowed)",
+            card.apply_ui_scale()
+        for info in self._header_chips.values():
+            info["photo"] = scaled_image(
+                info["source"], width=max(1, round(self.HEADER_CHIP_ICON * UI_SCALE))
             )
-        )
+            info["x"] = None
+        self._position_chip()
+        self._refresh_world_planet()
+
+    def _refresh_world_planet(self) -> None:
+        """Przelicza planetę w arenie i jej baner po zmianie skali."""
+        world_id = getattr(self, "_planet_world", None)
+        if not world_id:
+            return
+        name = f"planet_{world_id}.png"
+        art = scaled_image(name, width=max(1, round(112 * UI_SCALE)))
+        if art is not None:
+            self._planet_art = art
+            label = getattr(self, "world_planet", None)
+            if label is not None:
+                try:
+                    label.configure(image=art)
+                except tk.TclError:
+                    pass
+        banner = getattr(self, "world_banner", None)
+        if banner is None:
+            return
+        banner_h = banner.winfo_height() or max(1, round(120 * UI_SCALE))
+        width = max(1, round((112 if banner_h >= 110 * UI_SCALE else 75) * UI_SCALE))
+        banner_art = scaled_image(name, width=width)
+        item = getattr(self, "_banner_planet_item", None)
+        if banner_art is not None and item is not None:
+            self._banner_planet_art = banner_art
+            try:
+                banner.itemconfigure(item, image=banner_art)
+            except tk.TclError:
+                pass
 
 
     def _settings_language(self, parent: tk.Misc, row: int) -> int:
         """Wybór języka gry - zapisuje się w ustawieniach, a te jadą na konto."""
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(0, weight=1)
-        tk.Label(
-            card,
-            text=tr(
+        card = self._settings_card(
+            parent,
+            row,
+            tr("Język gry", "Game language"),
+            tr(
                 "Cały interfejs i komunikaty w wybranym języku. Wybór zapisuje się na koncie.",
-                "The whole interface and messages in the chosen language. The choice is saved on your account.",
+                "The whole interface and messages in the chosen language. "
+                "The choice is saved on your account.",
             ),
-            font=(FONT, 8),
-            fg=MUTED,
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=420,
-        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(10, 10))
-
+            "planet",
+            height=104,
+        )
         bar = tk.Frame(card, bg=PANEL)
-        bar.grid(row=0, column=1, sticky="e", padx=(0, 12), pady=10)
-        current = str(self.state.settings.get("lang") or "pl")
         self.lang_buttons = {}
+        current = str(self.state.settings.get("lang") or "pl")
         for code, label in LANGUAGES:
-            active = code == current
-            button = tk.Button(
+            button = PillButton(
                 bar,
-                text=label,
-                command=lambda c=code: self._set_language(c),
-                font=(FONT, 9, "bold") if active else (FONT, 9),
-                fg="#101828" if active else TEXT_DIM,
-                bg=GOLD if active else CHIP_BG,
-                activebackground=GOLD_SOFT if active else PANEL_HOVER,
-                activeforeground="#101828" if active else TEXT_DIM,
-                relief="flat",
-                bd=0,
-                highlightthickness=0,
-                cursor="hand2",
-                padx=12,
-                pady=4,
+                label,
+                lambda c=code: self._set_language(c),
+                variant="chip",
+                height=28,
+                font_size=11,
+                bg=PANEL,
             )
             button.pack(side="left", padx=(0, 6))
+            button.set_active(code == current)
             self.lang_buttons[code] = button
+        card.mount(bar)
         return row + 1
 
     def _settings_volume(self, parent: tk.Misc, row: int) -> int:
-        card = self._settings_card(parent, row)
-        tk.Label(
-            card, text=tr("Głośność muzyki", "Music volume"),
-            font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL, anchor="w"
-        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(8, 0))
-        self.volume_label = tk.Label(
-            card, text=f"{int(self.state.settings['volume'])}%",
-            font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=PANEL,
+        music = self._settings_card(
+            parent,
+            row,
+            tr("Głośność muzyki", "Music volume"),
+            tr(
+                "Przeciągnij i puść — muzyka od razu zagra w nowej głośności.",
+                "Drag and release — the music restarts at the new volume.",
+            ),
+            "music",
+            value=f"{int(self.state.settings['volume'])}%",
+            height=126,
         )
-        self.volume_label.grid(row=0, column=1, sticky="e", padx=(0, 14), pady=(8, 0))
-
+        self.volume_card = music
         self.volume_slider = GoldSlider(
-            card,
+            music,
             int(self.state.settings["volume"]),
             on_move=self._on_volume_preview,
             on_commit=self._on_volume_commit,
             bg=PANEL,
-            width=228,
+            width=300,
         )
-        self.volume_slider.grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=(12, 14), pady=(2, 6)
-        )
+        music.mount_body(self.volume_slider, stretch=True)
 
-        tk.Label(
-            card, text=tr(
-                "Przeciągnij i puść — muzyka od razu zagra w nowej głośności.",
-                "Drag and release — the music restarts at the new volume.",
+        sfx = self._settings_card(
+            parent,
+            row + 1,
+            tr("Głośność efektów", "Sound effects volume"),
+            tr(
+                "Po puszczeniu zagra próbka — kliknięcia i zakupy mają własną głośność.",
+                "After you let go a sample plays — clicks and purchases have their own volume.",
             ),
-            font=(FONT, 8), fg="#5c6784", bg=PANEL, anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
-
-        tk.Label(
-            card, text=tr("Głośność efektów", "Sound effects volume"),
-            font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL, anchor="w",
-        ).grid(row=3, column=0, sticky="w", padx=(14, 10), pady=(8, 0))
-        self.sfx_label = tk.Label(
-            card, text=f"{int(self.state.settings['sfx_volume'])}%",
-            font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=PANEL,
+            "speaker",
+            value=f"{int(self.state.settings['sfx_volume'])}%",
+            height=126,
         )
-        self.sfx_label.grid(row=3, column=1, sticky="e", padx=(0, 14), pady=(8, 0))
+        self.sfx_card = sfx
         self.sfx_slider = GoldSlider(
-            card,
+            sfx,
             int(self.state.settings["sfx_volume"]),
             on_move=self._on_sfx_preview,
             on_commit=self._on_sfx_commit,
             bg=PANEL,
-            width=228,
+            width=300,
         )
-        self.sfx_slider.grid(
-            row=4, column=0, columnspan=2, sticky="w", padx=(12, 14), pady=(2, 6)
-        )
-        tk.Label(
-            card, text=tr(
-                "Po puszczeniu suwaka zagra próbka — kliknięcia i zakupy mają własną głośność.",
-                "After you let go a sample plays — clicks and purchases have their own volume.",
-            ),
-            font=(FONT, 8), fg="#5c6784", bg=PANEL, anchor="w",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
-        return row + 1
+        sfx.mount_body(self.sfx_slider, stretch=True)
+        return row + 2
 
     def _settings_buttons(self, parent: tk.Misc, row: int) -> int:
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(3, weight=1)
-        self._button(card, tr("Zapisz teraz", "Save now"), self._save_now, fg=GOLD).grid(
-            row=0, column=0, padx=(12, 6), pady=10, sticky="w"
-        )
-        self._button(
-            card, tr("Kopie zapisu", "Save backups"), self._open_backups, fg=GOLD_SOFT
-        ).grid(row=0, column=1, padx=(0, 6), pady=10, sticky="w")
-        self._button(card, tr("Reset postępu", "Reset progress"), self.reset, fg=DANGER).grid(
-            row=0, column=2, padx=(0, 12), pady=10, sticky="w"
-        )
-        self._button(card, tr("Wyjdź z gry", "Quit game"), self._on_close, fg=INFO).grid(
-            row=0, column=3, padx=(0, 12), pady=10, sticky="e"
-        )
-        self._button(
-            card, tr("Eksport zapisu", "Export save"), self._export_save, fg=INFO
-        ).grid(row=1, column=0, columnspan=2, padx=(12, 6), pady=(0, 10), sticky="w")
-        self._button(
-            card, tr("Import zapisu", "Import save"), self._import_save, fg=INFO
-        ).grid(row=1, column=2, columnspan=2, padx=(0, 12), pady=(0, 10), sticky="w")
-        return row + 1
-
-    # --- eksport / import zapisu ---
+        """Akcje zapisu — każda jako wiersz-karta z przyciskiem po prawej."""
+        for title, desc, label, action, variant, icon in (
+            (
+                tr("Zapisz teraz", "Save now"),
+                tr(
+                    "Zapisuje postęp od razu, bez czekania na autozapis",
+                    "Writes progress right away instead of waiting for autosave",
+                ),
+                tr("Zapisz", "Save"),
+                self._save_now,
+                "primary",
+                "save",
+            ),
+            (
+                tr("Kopie zapisu", "Save backups"),
+                tr(
+                    "Starsze wersje pliku zapisu — można do nich wrócić",
+                    "Older versions of the save file — you can roll back to them",
+                ),
+                tr("Otwórz", "Open"),
+                self._open_backups,
+                "ghost",
+                "bank",
+            ),
+            (
+                tr("Eksport zapisu", "Export save"),
+                tr(
+                    "Kopia postępu jako plik JSON — działa bez konta i internetu",
+                    "A copy of your progress as a JSON file — works without an account or internet",
+                ),
+                tr("Eksportuj", "Export"),
+                self._export_save,
+                "ghost",
+                "arrow",
+            ),
+            (
+                tr("Import zapisu", "Import save"),
+                tr(
+                    "Wczytuje postęp z pliku zapisanego eksportem",
+                    "Loads progress from a file written by export",
+                ),
+                tr("Importuj", "Import"),
+                self._import_save,
+                "ghost",
+                "arrow",
+            ),
+            (
+                tr("Reset postępu", "Reset progress"),
+                tr(
+                    "Kasuje monety, ulepszenia i światy — konto i logowanie zostają",
+                    "Clears coins, upgrades and worlds — your account and login stay",
+                ),
+                tr("Reset", "Reset"),
+                self.reset,
+                "danger",
+                "flame",
+            ),
+            (
+                tr("Wyjdź z gry", "Quit game"),
+                tr("Zapisuje postęp i zamyka Aurumfall", "Saves progress and closes Aurumfall"),
+                tr("Wyjdź", "Quit"),
+                self._on_close,
+                "quiet",
+                "arrow",
+            ),
+        ):
+            card = self._settings_card(parent, row, title, desc, icon)
+            card.mount(
+                PillButton(
+                    card, label, action, variant=variant, height=32, font_size=11, bg=PANEL
+                )
+            )
+            row += 1
+        return row
 
     def _export_save(self) -> None:
         """Kopia postępu na dysk - działa bez konta i bez internetu."""
@@ -8708,56 +9288,65 @@ class ClickerApp:
         self._toast(tr("Wczytano postęp z pliku", "Progress loaded from the file"))
 
     def _settings_account(self, parent: tk.Misc, row: int) -> int:
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(0, weight=1)
-
-        self.account_status = tk.Label(
-            card,
-            text="",
-            font=(FONT, 9),
-            fg=TEXT_DIM,
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=470,
+        card = self._settings_card(
+            parent, row, tr("Konto", "Account"), "", "users", height=180
         )
-        self.account_status.grid(row=0, column=0, sticky="w", padx=14, pady=(10, 2))
+        self.account_card = card
+        card.set_status("", TEXT_DIM)
 
-        tk.Label(
-            card,
-            text=tr(
-                "Bez konta postęp zostaje na tym komputerze; konto przenosi go na inne urządzenie.",
-                "Without an account progress stays on this computer; an account moves it to another device.",
-            ),
-            font=(FONT, 8),
-            fg="#5c6784",
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=470,
-        ).grid(row=1, column=0, sticky="w", padx=14, pady=(0, 8))
-
-        buttons = tk.Frame(card, bg=PANEL)
-        buttons.grid(row=2, column=0, sticky="w", padx=10, pady=(0, 10))
+        body = tk.Frame(card, bg=PANEL)
+        first = tk.Frame(body, bg=PANEL)
+        first.pack(anchor="w", pady=(0, 6))
+        second = tk.Frame(body, bg=PANEL)
+        second.pack(anchor="w")
         self.account_buttons = {}
-        for key, text, color, action in (
-            ("register", tr("Załóż konto", "Create account"), GOLD, self._open_account_window),
-            ("login", tr("Zaloguj", "Log in"), INFO, self._open_account_window),
-            ("pull", tr("Pobierz z konta", "Download from account"), TEXT_DIM, self._pull_cloud),
-            ("push", tr("Wgraj teraz", "Upload now"), TEXT_DIM,
-             lambda: self._push_cloud(force=True, manual=True)),
-            ("logout", tr("Wyloguj", "Log out"), DANGER, self._logout_account),
-            ("snapshots", tr("Migawki zapisu", "Save snapshots"), GOLD_SOFT, self._open_snapshots),
-            ("recovery", tr("Kod odzyskiwania", "Recovery code"), GOLD_SOFT,
-             self._request_recovery_code),
+        for key, text, variant, action, where in (
+            (
+                "register",
+                tr("Załóż konto", "Create account"),
+                "primary",
+                self._open_account_window,
+                first,
+            ),
+            ("login", tr("Zaloguj", "Log in"), "ghost", self._open_account_window, first),
+            ("logout", tr("Wyloguj", "Log out"), "danger", self._logout_account, first),
+            (
+                "pull",
+                tr("Pobierz z konta", "Download from account"),
+                "quiet",
+                self._pull_cloud,
+                second,
+            ),
+            (
+                "push",
+                tr("Wgraj teraz", "Upload now"),
+                "quiet",
+                lambda: self._push_cloud(force=True, manual=True),
+                second,
+            ),
+            (
+                "snapshots",
+                tr("Migawki zapisu", "Save snapshots"),
+                "quiet",
+                self._open_snapshots,
+                second,
+            ),
+            (
+                "recovery",
+                tr("Kod odzyskiwania", "Recovery code"),
+                "quiet",
+                self._request_recovery_code,
+                second,
+            ),
         ):
-            button = self._button(buttons, text, action, fg=color)
+            button = PillButton(
+                where, text, action, variant=variant, height=30, font_size=10, bg=PANEL
+            )
             button.pack(side="left", padx=(0, 6))
             self.account_buttons[key] = button
+        card.mount_body(body)
         self._refresh_account_ui()
         return row + 1
-
-    # --- kod twórcy ---
 
     def _creator_status_text(self) -> tuple[str, str]:
         """Tekst i kolor pod polem kodu (odświeżane raz na tick)."""
@@ -8789,17 +9378,17 @@ class ClickerApp:
 
     def _set_creator_note(self, text: str, color: str) -> None:
         self._creator_text = text
-        label = getattr(self, "creator_status", None)
-        if label is not None and label.winfo_exists():
-            label.configure(text=text, fg=color)
+        card = getattr(self, "creator_card", None)
+        if card is not None and card.winfo_exists():
+            card.set_status(text, color)
 
     def _refresh_creator_ui(self) -> None:
-        label = getattr(self, "creator_status", None)
-        if label is None or not label.winfo_exists():
+        card = getattr(self, "creator_card", None)
+        if card is None or not card.winfo_exists():
             return
         text, color = self._creator_status_text()
         self._creator_text = text
-        label.configure(text=text, fg=color)
+        card.set_status(text, color)
         button = getattr(self, "creator_button", None)
         if button is not None and button.winfo_exists():
             locked = bool(self._sync_busy or self.state.creator_code)
@@ -8807,48 +9396,53 @@ class ClickerApp:
 
     def _tick_creator_bonus(self) -> None:
         """Odlicza bonus w podpisie — bez przerysowywania całego panelu."""
-        label = getattr(self, "creator_status", None)
-        if label is None:
+        card = getattr(self, "creator_card", None)
+        if card is None:
             return
         try:
-            if not label.winfo_exists():
+            if not card.winfo_exists():
                 return
         except tk.TclError:
-            self.creator_status = None
+            self.creator_card = None
             return
         text, color = self._creator_status_text()
         if text == self._creator_text:
             return
         self._creator_text = text
-        label.configure(text=text, fg=color)
+        card.set_status(text, color)
 
     def _settings_creator(self, parent: tk.Misc, row: int) -> int:
         """Pole na kod od twórcy — serwer sprawdza kod i zapisuje użycie."""
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(0, weight=1)
-
         percent = int(round(CREATOR_TAP_BONUS * 100))
         minutes = int(CREATOR_BONUS_SECONDS // 60)
-        tk.Label(
-            card,
-            text=tr(
-                f"Kod od twórcy daje +{percent}% do kliknięć na {minutes} minut.",
-                f"A creator code gives +{percent}% on clicks for {minutes} minutes.",
+        card = self._settings_card(
+            parent,
+            row,
+            tr("Kod twórcy", "Creator code"),
+            tr(
+                f"Kod od twórcy daje +{percent}% do kliknięć na {minutes} minut. "
+                "Każde konto może użyć kodu raz.",
+                f"A creator code gives +{percent}% on clicks for {minutes} minutes. "
+                "Each account can use a code once.",
             ),
-            font=(FONT, 9),
-            fg=TEXT,
+            "gift",
+            height=170,
+        )
+        self.creator_card = card
+        self.creator_button = PillButton(
+            card,
+            tr("Aktywuj", "Activate"),
+            self._redeem_creator_code,
+            variant="primary",
+            height=32,
+            font_size=11,
             bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=460,
-        ).grid(row=0, column=0, sticky="w", padx=14, pady=(10, 0))
+        )
+        card.mount(self.creator_button)
 
-        bar = tk.Frame(card, bg=PANEL)
-        bar.grid(row=1, column=0, sticky="ew", padx=14, pady=(6, 4))
-        bar.grid_columnconfigure(0, weight=1)
         self.creator_entry = tk.Entry(
-            bar,
-            font=(FONT, 10),
+            card,
+            font=ui_font(10),
             fg=TEXT,
             bg=CHIP_BG,
             insertbackground=TEXT,
@@ -8857,24 +9451,9 @@ class ClickerApp:
             highlightthickness=1,
             highlightbackground=LINE,
         )
-        self.creator_entry.grid(row=0, column=0, sticky="ew", ipady=5)
         self.creator_entry.bind("<Return>", lambda _event: self._redeem_creator_code())
-        self.creator_button = self._button(
-            bar, tr("Aktywuj", "Activate"), self._redeem_creator_code, fg=GOLD
-        )
-        self.creator_button.grid(row=0, column=1, padx=(8, 0))
+        card.mount_body(self.creator_entry)
 
-        self.creator_status = tk.Label(
-            card,
-            text="",
-            font=(FONT, 8),
-            fg=MUTED,
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=460,
-        )
-        self.creator_status.grid(row=2, column=0, sticky="w", padx=14, pady=(0, 10))
         self._creator_text = ""
         if self.state.creator_code:
             # jedno konto = jeden kod, więc po użyciu pole znika z gry
@@ -8959,76 +9538,60 @@ class ClickerApp:
             button.configure(state="disabled" if self.state.creator_code else "normal")
 
     def _settings_info(self, parent: tk.Misc, row: int) -> int:
-        card = self._settings_card(parent, row)
-        tk.Label(
-            card,
-            justify="left",
-            anchor="w",
-            bg=PANEL,
-            fg=MUTED,
-            font=(FONT, 9),
-            text=(
-                tr(
-                    f"Aurumfall {GAME_VERSION} ({BUILD_DATE}) — Tkinter, bez dodatkowych bibliotek.\n"
-                    f"Zapis: {SAVE_FILE.name} (obok gry) — ustawienia i login; postęp: konto\n"
-                    "Grafiki: assets/*.png  ·  dźwięki: assets/audio/*.wav",
-                    f"Aurumfall {GAME_VERSION} ({BUILD_DATE}) — Tkinter, no extra libraries.\n"
-                    f"Save file: {SAVE_FILE.name} (next to the game) — settings and login; progress: account\n"
-                    "Art: assets/*.png  ·  sounds: assets/audio/*.wav",
-                )
+        self._settings_card(
+            parent,
+            row,
+            f"Aurumfall {GAME_VERSION}",
+            tr(
+                f"{GAME_VERSION} ({BUILD_DATE}) — Tkinter, bez dodatkowych bibliotek.\n"
+                f"Zapis: {SAVE_FILE.name} (obok gry) — ustawienia i login; postęp: konto.\n"
+                "Grafiki: assets/*.png  ·  dźwięki: assets/audio/*.wav",
+                f"{GAME_VERSION} ({BUILD_DATE}) — Tkinter, no extra libraries.\n"
+                f"Save file: {SAVE_FILE.name} (next to the game) — settings and login; "
+                "progress: account.\nArt: assets/*.png  ·  sounds: assets/audio/*.wav",
             ),
-        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=14, pady=10)
+            "info",
+            height=140,
+        )
         return row + 1
 
-    # --- aktualizacje ---
-
     def _settings_updates(self, parent: tk.Misc, row: int) -> int:
-        card = self._settings_card(parent, row)
-        card.grid_columnconfigure(0, weight=1)
-
-        tk.Label(
-            card,
-            text=tr(
-                f"Wersja gry: {GAME_VERSION}  ·  {BUILD_DATE}  ·  kanał {wanted_channel(self.state.settings)}",
-                f"Game version: {GAME_VERSION}  ·  {BUILD_DATE}  ·  {wanted_channel(self.state.settings)} channel",
+        card = self._settings_card(
+            parent,
+            row,
+            f"{GAME_VERSION} · {BUILD_DATE}",
+            tr(
+                "Adres pliku version.json — pusty = gra nie sprawdza aktualizacji. "
+                "Plik update_url.txt obok gry ma pierwszeństwo nad tym polem.",
+                "The version.json address — empty means no update checks. "
+                "The update_url.txt file next to the game takes precedence over this field.",
             ),
-            font=(FONT, 10, "bold"),
-            fg=TEXT,
-            bg=PANEL,
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(14, 10), pady=(10, 0))
-
-        self.update_status = tk.Label(
-            card,
-            text=tr(
+            "refresh",
+            value=wanted_channel(self.state.settings),
+            height=178,
+        )
+        self.update_card = card
+        card.set_status(
+            tr(
                 "Aktualizacje sprawdzają się same przy starcie gry.",
                 "Updates are checked automatically when the game starts.",
-            ),
-            font=(FONT, 8),
-            fg=MUTED,
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=430,
+            )
         )
-        self.update_status.grid(row=1, column=0, sticky="w", padx=(14, 10), pady=(2, 8))
+        card.mount(
+            PillButton(
+                card,
+                tr("Sprawdź teraz", "Check now"),
+                lambda: self._check_updates(manual=True),
+                variant="ghost",
+                height=32,
+                font_size=11,
+                bg=PANEL,
+            )
+        )
 
-        self._button(
-            card, tr("Sprawdź teraz", "Check now"), lambda: self._check_updates(manual=True), fg=INFO
-        ).grid(row=0, column=1, rowspan=2, sticky="e", padx=(0, 12), pady=10)
-
-        tk.Label(
+        self.update_entry = tk.Entry(
             card,
-            text=tr("Adres aktualizacji (version.json)", "Update address (version.json)"),
-            font=(FONT, 8),
-            fg=MUTED,
-            bg=PANEL,
-            anchor="w",
-        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=14)
-
-        entry = tk.Entry(
-            card,
-            font=(FONT, 9),
+            font=ui_font(9),
             fg=TEXT_DIM,
             bg=CHIP_BG,
             insertbackground=TEXT,
@@ -9037,27 +9600,10 @@ class ClickerApp:
             highlightthickness=1,
             highlightbackground=LINE,
         )
-        entry.insert(0, str(self.state.settings.get("update_feed") or ""))
-        entry.grid(row=3, column=0, columnspan=2, sticky="ew", padx=14, pady=(2, 4), ipady=4)
-        entry.bind("<KeyRelease>", self._on_update_feed)
-        entry.bind("<FocusOut>", self._on_update_feed)
-        self.update_entry = entry
-
-        tk.Label(
-            card,
-            text=tr(
-                "Pusty adres = gra nie sprawdza aktualizacji. Plik update_url.txt "
-                "obok gry ma pierwszeństwo nad tym polem.",
-                "Empty address = the game does not check for updates. The update_url.txt "
-                "file next to the game takes precedence over this field.",
-            ),
-            font=(FONT, 8),
-            fg="#5c6784",
-            bg=PANEL,
-            anchor="w",
-            justify="left",
-            wraplength=520,
-        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
+        self.update_entry.insert(0, str(self.state.settings.get("update_feed") or ""))
+        self.update_entry.bind("<KeyRelease>", self._on_update_feed)
+        self.update_entry.bind("<FocusOut>", self._on_update_feed)
+        card.mount_body(self.update_entry)
         return row + 1
 
     def _on_update_feed(self, _event: tk.Event | None = None) -> None:
@@ -9069,8 +9615,9 @@ class ClickerApp:
             save_state(self.state)
 
     def _set_update_status(self, text: str, color: str = MUTED) -> None:
-        if self.update_status is not None:
-            self.update_status.configure(text=text, fg=color)
+        card = self.update_card
+        if card is not None and card.winfo_exists():
+            card.set_status(text, color)
 
     def _check_updates(self, manual: bool = True) -> None:
         """Sprawdza version.json w tle; automatyczne sprawdzenie milczy przy błędzie."""
@@ -9338,7 +9885,7 @@ class ClickerApp:
         if key == "beta":
             # zmiana kanału zmienia adres version.json - sprawdzamy od razu
             self._offered_version = ""
-            if self.update_status is not None:
+            if self.update_card is not None:
                 self._set_update_status(
                     tr(
                         f"Kanał {wanted_channel(self.state.settings)} — sprawdzam aktualizacje…",
@@ -9351,7 +9898,8 @@ class ClickerApp:
 
     def _on_volume_preview(self, value: int) -> None:
         self.state.settings["volume"] = value
-        set_text(self.volume_label, f"{value}%")
+        if self.volume_card is not None:
+            self.volume_card.set_value(f"{value}%")
         if self.volume_slider is not None:
             self.volume_slider.set_value(value)
         # Podczas przeciągania tylko przesuwamy gałkę. Każda zmiana głośności
@@ -9359,26 +9907,25 @@ class ClickerApp:
 
     def _on_volume_commit(self, value: int) -> None:
         self.state.settings["volume"] = value
-        set_text(self.volume_label, f"{value}%")
+        if self.volume_card is not None:
+            self.volume_card.set_value(f"{value}%")
         self.audio.set_level(value)
         save_state(self.state)
 
     def _on_sfx_preview(self, value: int) -> None:
         """Suwak efektów: samo podglądanie liczby — pliki .wav powstają po puszczeniu."""
-        if self.sfx_label is not None:
-            set_text(self.sfx_label, f"{value}%")
+        if self.sfx_card is not None:
+            self.sfx_card.set_value(f"{value}%")
         if self.sfx_slider is not None:
             self.sfx_slider.set_value(value)
 
     def _on_sfx_commit(self, value: int) -> None:
         self.state.settings["sfx_volume"] = value
-        if self.sfx_label is not None:
-            set_text(self.sfx_label, f"{value}%")
+        if self.sfx_card is not None:
+            self.sfx_card.set_value(f"{value}%")
         self.audio.set_sfx_level(value)
         self.audio.preview_sfx(value)
         save_state(self.state)
-
-    # --- lokalne kopie zapisu ---
 
     def _open_backups(self) -> None:
         """Lista kopii pliku zapisu: ustawienia, język i login (postęp jest na koncie)."""
@@ -9388,46 +9935,49 @@ class ClickerApp:
         window.configure(bg=PANEL)
         window.resizable(False, False)
         window.transient(self.root)
-        tk.Frame(window, bg=GOLD, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=28, pady=(16, 20))
 
-        tk.Label(
-            body, text=tr("Kopie zapisu", "Save backups"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        tk.Label(
-            body,
-            text=tr(
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Kopie zapisu", "Save backups"),
+            tr(
                 f"Gra trzyma do {SAVE_BACKUP_COUNT} kopii pliku {SAVE_FILE.name}: ustawienia, "
                 "język i login. Postęp gry jest na koncie, nie w tym pliku.",
                 f"The game keeps up to {SAVE_BACKUP_COUNT} copies of {SAVE_FILE.name}: settings, "
                 "language and login. Game progress lives on the account, not in this file.",
             ),
-            font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, justify="left", wraplength=430,
-        ).pack(anchor="w", pady=(6, 12))
+            "save",
+            width=560,
+            accent=GOLD,
+        )
+        panel.pack()
+        body = panel.body
 
         if not backups:
             tk.Label(
-                body, text=tr("Nie ma jeszcze żadnej kopii.", "There are no backups yet."),
-                font=(FONT, 9), fg=MUTED, bg=PANEL,
-            ).pack(anchor="w", pady=(0, 10))
+                body,
+                text=tr("Nie ma jeszcze żadnej kopii.", "There are no backups yet."),
+                font=ui_font(9), fg=MUTED, anchor="w",
+            ).pack(fill="x", pady=(0, 10))
         for index, _path, mtime, size in backups:
-            row = tk.Frame(body, bg=PANEL)
-            row.pack(fill="x", pady=2)
-            when = time.strftime("%d.%m.%Y %H:%M", time.localtime(mtime))
-            tk.Label(
-                row, text=f"{when}  ·  {size / 1024:.1f} KB",
-                font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, width=28, anchor="w",
-            ).pack(side="left")
-            self._button(
-                row, tr("Przywróć", "Restore"),
-                lambda i=index: self._restore_backup(i, window), fg=INFO,
-            ).pack(side="left")
+            when = time.strftime("%d.%m.%Y · %H:%M", time.localtime(mtime))
+            row = ui_rows.DialogRow(
+                body,
+                title=when,
+                desc=tr(
+                    f"kopia {index} z {SAVE_BACKUP_COUNT}  ·  {size / 1024:.1f} KB",
+                    f"copy {index} of {SAVE_BACKUP_COUNT}  ·  {size / 1024:.1f} KB",
+                ),
+                icon_name="save",
+                action=tr("Przywróć", "Restore"),
+                command=lambda i=index: self._restore_backup(i, window),
+            )
+            row.pack(fill="x", pady=(0, 6))
 
-        self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
-            anchor="w", pady=(14, 0)
-        )
+        footer = tk.Frame(body, bg=PANEL)
+        footer.pack(fill="x", pady=(6, 0))
+        self._button(footer, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(side="left")
+
+        panel.fit()
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
@@ -9440,72 +9990,71 @@ class ClickerApp:
         window.configure(bg=PANEL)
         window.resizable(False, False)
         window.transient(self.root)
-        tk.Frame(window, bg=INFO, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=28, pady=(16, 20))
-
-        tk.Label(
-            body, text=tr("Sklep prestiżu", "Prestige shop"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        note = tk.Label(
-            body, text="", font=(FONT, 9), fg=TEXT_DIM, bg=PANEL,
-            justify="left", wraplength=440,
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Sklep prestiżu", "Prestige shop"),
+            tr(
+                "Trwałe ulepszenia za punkty prestiżu. Kupione poziomy zostają po rebirthcie, "
+                "a wydane punkty nie zmniejszają bonusu za pozostałe.",
+                "Permanent upgrades bought with prestige points. Bought levels survive rebirth, "
+                "and spent points do not lower the bonus on the rest.",
+            ),
+            "star",
+            width=620,
+            accent=INFO,
         )
-        note.pack(anchor="w", pady=(6, 14))
+        panel.pack()
+        body = panel.body
 
-        widgets: dict[str, tuple[tk.Label, tk.Button, tk.Label]] = {}
+        note = tk.Label(
+            body, text="", font=ui_font(9), fg=GOLD_SOFT, justify="left",
+            wraplength=round(560 * UI_SCALE), anchor="w",
+        )
+        note.pack(fill="x", pady=(0, 10))
+
+        rows: dict[str, ui_rows.DialogRow] = {}
 
         def paint() -> None:
             set_text(
                 note,
                 tr(
-                    f"Masz {self.state.prestige_available()} pkt do wydania"
-                    f" (zdobyte {self.state.prestige}). Kupione poziomy zostają po"
-                    f" rebirthcie, a wydane punkty nie zmniejszają bonusu"
-                    f" +{round(PRESTIGE_BONUS * 100)}% za punkt.",
-                    f"{self.state.prestige_available()} points to spend"
-                    f" ({self.state.prestige} earned). Bought levels survive rebirth,"
-                    f" and spent points do not lower the"
-                    f" +{round(PRESTIGE_BONUS * 100)}% bonus per point.",
+                    f"Masz {self.state.prestige_available()} pkt do wydania "
+                    f"(zdobyte {self.state.prestige})  ·  każdy punkt prestiżu to "
+                    f"+{round(PRESTIGE_BONUS * 100)}% dochodu.",
+                    f"{self.state.prestige_available()} points to spend "
+                    f"({self.state.prestige} earned)  ·  each prestige point is "
+                    f"+{round(PRESTIGE_BONUS * 100)}% income.",
                 ),
             )
             for perk in PERKS:
-                status, button, effect = widgets[perk.id]
+                row = rows[perk.id]
                 level = self.state.perk_level(perk.id)
                 dots = "●" * level + "○" * (len(perk.costs) - level)
-                set_text(
-                    status,
-                    tr(
-                        f"{dots}   poziom {level}/{len(perk.costs)}",
-                        f"{dots}   level {level}/{len(perk.costs)}",
-                    ),
-                )
                 cost = self.state.perk_cost(perk)
                 if cost <= 0:
-                    set_text(
-                        effect,
+                    row.set_status(
                         tr(
-                            f"teraz: {perk_effect(perk.id, level)} — maksimum",
-                            f"now: {perk_effect(perk.id, level)} — max",
-                        ),
+                            f"{dots}   poziom {level}/{len(perk.costs)}   ·   "
+                            f"{perk_effect(perk.id, level)} — maksimum",
+                            f"{dots}   level {level}/{len(perk.costs)}   ·   "
+                            f"{perk_effect(perk.id, level)} — max",
+                        )
                     )
-                    set_text(button, tr("Maksimum", "Max"))
-                    button.configure(state="disabled")
+                    row.set_action(tr("Maksimum", "Max"))
+                    row.set_enabled(False)
                     continue
-                set_text(
-                    effect,
+                row.set_status(
                     tr(
-                        f"teraz: {perk_effect(perk.id, level)}"
-                        f"   →   po kupnie: {perk_effect(perk.id, level + 1)}",
-                        f"now: {perk_effect(perk.id, level)}"
-                        f"   →   after: {perk_effect(perk.id, level + 1)}",
-                    ),
+                        f"{dots}   poziom {level}/{len(perk.costs)}   ·   teraz: "
+                        f"{perk_effect(perk.id, level)}   →   po kupnie: "
+                        f"{perk_effect(perk.id, level + 1)}",
+                        f"{dots}   level {level}/{len(perk.costs)}   ·   now: "
+                        f"{perk_effect(perk.id, level)}   →   after: "
+                        f"{perk_effect(perk.id, level + 1)}",
+                    )
                 )
-                set_text(button, tr(f"{cost} pkt", f"{cost} pts"))
-                button.configure(
-                    state="normal" if self.state.prestige_available() >= cost else "disabled"
-                )
+                row.set_action(tr(f"{cost} pkt", f"{cost} pts"))
+                row.set_enabled(self.state.prestige_available() >= cost)
 
         def buy(perk: Perk) -> None:
             spent = self.state.buy_perk(perk)
@@ -9526,34 +10075,25 @@ class ClickerApp:
             )
 
         for perk in PERKS:
-            card = tk.Frame(body, bg=CHIP_BG, highlightthickness=1, highlightbackground=LINE)
-            card.pack(fill="x", pady=4)
-            card.grid_columnconfigure(0, weight=1)
-            tk.Label(
-                card, text=loc(perk.name, perk.en), font=(FONT, 10, "bold"),
-                fg=TEXT, bg=CHIP_BG, anchor="w",
-            ).grid(row=0, column=0, sticky="w", padx=(12, 8), pady=(9, 0))
-            tk.Label(
-                card, text=loc(perk.desc, perk.en_desc), font=(FONT, 9),
-                fg=MUTED, bg=CHIP_BG, anchor="w", justify="left", wraplength=330,
-            ).grid(row=1, column=0, sticky="w", padx=(12, 8))
-            effect = tk.Label(
-                card, text="", font=(FONT, 9), fg=TEXT, bg=CHIP_BG,
-                anchor="w", justify="left", wraplength=330,
+            row = ui_rows.DialogRow(
+                body,
+                title=loc(perk.name, perk.en),
+                desc=loc(perk.desc, perk.en_desc),
+                icon_name=PERK_ICONS.get(perk.id, "star"),
+                action=" ",
+                status=" ",
+                command=lambda p=perk: buy(p),
+                height=112,
             )
-            effect.grid(row=2, column=0, sticky="w", padx=(12, 8), pady=(3, 0))
-            status = tk.Label(
-                card, text="", font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, anchor="w"
-            )
-            status.grid(row=3, column=0, sticky="w", padx=(12, 8), pady=(2, 10))
-            button = self._button(card, "", lambda p=perk: buy(p), fg=INFO)
-            button.grid(row=0, column=1, rowspan=4, padx=(8, 12), pady=8)
-            widgets[perk.id] = (status, button, effect)
+            row.pack(fill="x", pady=(0, 6))
+            rows[perk.id] = row
 
         paint()
-        self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(
-            anchor="w", pady=(14, 0)
-        )
+        footer = tk.Frame(body, bg=PANEL)
+        footer.pack(fill="x", pady=(6, 0))
+        self._button(footer, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(side="left")
+
+        panel.fit()
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
@@ -9605,69 +10145,53 @@ class ClickerApp:
         window.protocol("WM_DELETE_WINDOW", self._close_recover_window)
         self._recover_dialog = window
 
-        tk.Frame(window, bg=GOLD_SOFT, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=32, pady=(18, 22))
-
-        tk.Label(
-            body, text=tr("Nowe hasło z kodu", "New password from a code"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        tk.Label(
-            body,
-            text=tr(
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Nowe hasło z kodu", "New password from a code"),
+            tr(
                 "Wpisz nazwę konta, kod odzyskiwania i nowe hasło. Kod dostałeś przy zakładaniu "
                 "konta; nowy wygenerujesz w Ustawieniach.",
                 "Type the account name, your recovery code and a new password. You got the code "
                 "when you created the account; you can create a new one in Settings.",
             ),
-            font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, justify="left", wraplength=390,
-        ).pack(anchor="w", pady=(6, 12))
+            "key",
+            accent=GOLD_SOFT,
+        )
+        panel.pack()
+        body = panel.body
 
-        def field(caption: str, show: str = "") -> tk.Entry:
-            tk.Label(
-                body, text=caption, font=(FONT, 9, "bold"), fg=TEXT_DIM, bg=PANEL,
-            ).pack(anchor="w")
-            entry = tk.Entry(
-                body,
-                font=(FONT, 10),
-                fg=TEXT,
-                bg=CHIP_BG,
-                insertbackground=TEXT,
-                relief="flat",
-                bd=0,
-                highlightthickness=1,
-                highlightbackground=LINE,
-                show=show,
-                width=34,
-            )
-            entry.pack(fill="x", ipady=5, pady=(3, 8))
-            return entry
-
-        self.recover_name_entry = field(tr("Nazwa konta", "Account name"))
+        self.recover_name_entry = self._dialog_entry(body, tr("Nazwa konta", "Account name"))
         self.recover_name_entry.insert(0, str(self.state.account.get("name") or ""))
-        self.recover_code_entry = field(tr("Kod odzyskiwania", "Recovery code"))
-        self.recover_password_entry = field(
-            tr("Nowe hasło (min. 6 znaków)", "New password (min. 6 characters)"), "•"
+        self.recover_code_entry = self._dialog_entry(body, tr("Kod odzyskiwania", "Recovery code"))
+        self.recover_password_entry = self._dialog_entry(
+            body,
+            tr("Nowe hasło (min. 6 znaków)", "New password (min. 6 characters)"),
+            show="•",
         )
 
         self.recover_dialog_error = tk.Label(
-            body, text="", font=(FONT, 9), fg=DANGER, bg=PANEL,
-            justify="left", wraplength=390, anchor="w",
+            body,
+            text="",
+            font=ui_font(9),
+            fg=DANGER,
+            justify="left",
+            wraplength=round(392 * UI_SCALE),
+            anchor="w",
         )
-        self.recover_dialog_error.pack(fill="x", pady=(0, 8))
+        self.recover_dialog_error.pack(fill="x", pady=(0, 10))
 
-        buttons = tk.Frame(body, bg=PANEL)
+        buttons = tk.Frame(body)
         buttons.pack(fill="x")
         self.recover_dialog_buttons = {}
-        for key, text, color, action in (
+        for key, label, color, action in (
             ("submit", tr("Zmień hasło", "Change password"), GOLD, self._submit_recover),
             ("cancel", tr("Anuluj", "Cancel"), MUTED, self._close_recover_window),
         ):
-            button = self._button(buttons, text, action, fg=color)
+            button = self._button(buttons, label, action, fg=color)
             button.pack(side="left", padx=(0, 6))
             self.recover_dialog_buttons[key] = button
 
+        panel.fit()
         window.update_idletasks()
         width, height = window.winfo_reqwidth(), window.winfo_reqheight()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - width) // 2)
@@ -9806,45 +10330,39 @@ class ClickerApp:
         window.transient(self.root)
         self._code_dialog = window
 
-        tk.Frame(window, bg=GOLD, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=30, pady=(18, 20))
-
-        tk.Label(
-            body, text=headline or tr("Twój kod odzyskiwania", "Your recovery code"),
-            font=(FONT, 14, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        tk.Label(
-            body, text=code, font=(FONT, 20, "bold"), fg=GOLD, bg=PANEL,
-        ).pack(anchor="w", pady=(8, 6))
+        panel = ui_rows.DialogPanel(
+            window,
+            headline or tr("Twój kod odzyskiwania", "Your recovery code"),
+            tr(
+                "Zapisz go poza grą (kartka, menedżer haseł). Tym kodem zmienisz hasło, gdy je "
+                "zapomnisz. Nowy kod unieważnia poprzedni.",
+                "Save it outside the game (a note, a password manager). Use it to change your "
+                "password if you forget it. A new code cancels the previous one.",
+            ),
+            "key",
+            width=430,
+            accent=GOLD,
+        )
+        panel.pack()
+        body = panel.body
 
         entry = tk.Entry(
             body,
-            font=(FONT, 10),
-            fg=TEXT,
+            font=ui_mono(15, "bold"),
+            fg=GOLD,
             bg=CHIP_BG,
             readonlybackground=CHIP_BG,
             relief="flat",
             bd=0,
             highlightthickness=1,
             highlightbackground=LINE,
-            width=30,
+            justify="center",
+            width=24,
         )
         entry.insert(0, code)
         entry.configure(state="readonly")
-        entry.pack(fill="x", ipady=4, pady=(0, 10))
+        entry.pack(fill="x", ipady=8, pady=(0, 12))
         self._code_entry = entry
-
-        tk.Label(
-            body,
-            text=tr(
-                "Zapisz go poza grą (kartka, menedżer haseł). Tym kodem zmienisz hasło, gdy je "
-                "zapomnisz. Nowy kod unieważnia poprzedni.",
-                "Save it outside the game (a note, a password manager). Use it to change your "
-                "password if you forget it. A new code cancels the previous one.",
-            ),
-            font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, justify="left", wraplength=380,
-        ).pack(anchor="w", pady=(0, 12))
 
         row = tk.Frame(body, bg=PANEL)
         row.pack(fill="x")
@@ -9855,6 +10373,7 @@ class ClickerApp:
             side="left"
         )
 
+        panel.fit()
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
@@ -9897,13 +10416,14 @@ class ClickerApp:
 
     # --- zakładki ---
 
-    def _tab_hover(self, key: str, button: tk.Button, hover: bool) -> None:
+    def _tab_hover(self, key: str, button: TabButton, hover: bool) -> None:
         """Zakładka rozjaśnia się pod kursorem, ale aktywna zostaje złota."""
         if key == getattr(self, "_current_tab", ""):
             return
-        button.configure(bg=BUTTON_BG if hover else PANEL)
+        button.set_hover(hover)
 
     def _select_tab(self, key: str) -> None:
+        self._ensure_tab_built(key)
         previous = getattr(self, "_current_tab", None)
         self._current_tab = key
         # tkraise jest tańsze od mapowania jednej zakładki: grid_remove wymuszał
@@ -9911,12 +10431,8 @@ class ClickerApp:
         self.tabs[key].tkraise()
         if previous is not None and previous != key and getattr(self, "audio", None) is not None:
             self.audio.play("tab")
-        tab_size = 8 if getattr(self, "_compact_tabs", False) else 10
         for name, button in self.tab_buttons.items():
-            if name == key:
-                button.configure(fg=GOLD_SOFT, font=(FONT, tab_size, "bold"), bg=CHIP_BG)
-            else:
-                button.configure(fg=MUTED, font=(FONT, tab_size), bg=PANEL)
+            button.set_active(name == key)
         self._move_underline(key)
         if key == "players":
             self._refresh_players()
@@ -9930,31 +10446,33 @@ class ClickerApp:
             width = button.winfo_reqwidth()
         self._underline_target = (float(button.winfo_x()), float(width))
         # szybkie klikanie zakładek uruchamiało kilka animacji naraz i podkreślenie
-        # skakało między nimi — nowa zmiana zatrzymuje poprzednią
-        if getattr(self, "_underline_job", None) is not None:
-            try:
-                self.root.after_cancel(self._underline_job)
-            except (tk.TclError, ValueError):
-                pass
-            self._underline_job = None
+        # skakało między nimi — nowa zmiana podmienia krok tej samej animacji
         if not self.state.settings.get("animations", True):
+            self.animator.stop("underline")
             x, w = self._underline_target
             self.tab_underline.coords(self._underline_rect, x, 0, x + w, 3)
             return
-        self._underline_step(0)
+        self.animator.track(
+            "underline", self._underline_anim, every_ms=FRAME_MS, owner=self.root, tag="app"
+        )
 
-    def _underline_step(self, step: int) -> None:
-        current = self.tab_underline.coords(self._underline_rect)
+    def _underline_anim(self, dt: float) -> bool:
+        """Podkreślenie zakładki sunie do celu i samo się zatrzymuje."""
+        try:
+            current = self.tab_underline.coords(self._underline_rect)
+        except tk.TclError:
+            return False
         x = current[0] if current else 0.0
         width = (current[2] - current[0]) if current else 0.0
         target_x, target_w = self._underline_target
-        next_x = x + (target_x - x) * 0.55
-        next_w = width + (target_w - width) * 0.55
-        self.tab_underline.coords(self._underline_rect, next_x, 0, next_x + next_w, 3)
-        if step < 8 and (abs(target_x - next_x) > 1.0 or abs(target_w - next_w) > 1.0):
-            self._underline_job = self.root.after(16, self._underline_step, step + 1)
-        else:
-            self._underline_job = None
+        k = 1.0 - (1.0 - 0.55) ** (dt / FRAME_S)
+        next_x = x + (target_x - x) * k
+        next_w = width + (target_w - width) * k
+        try:
+            self.tab_underline.coords(self._underline_rect, next_x, 0, next_x + next_w, 3)
+        except tk.TclError:
+            return False
+        return abs(target_x - next_x) > 1.0 or abs(target_w - next_w) > 1.0
 
     def set_buy_mode(self, mode: int | None) -> None:
         self.buy_mode = mode
@@ -10035,13 +10553,16 @@ class ClickerApp:
     def _start_celebration(self, world: World) -> None:
         if self._celebration is not None:
             return
-        self._celebration = WorldCelebration(self, world)
+        celebration = WorldCelebration(self, world)
+        # gdy system nie ma przezroczystych okien, efekt kończy się od razu
+        self._celebration = None if celebration._closed else celebration
 
     # --- odświeżanie ---
 
     def refresh(self) -> None:
         state = self.state
         now = time.time()
+        income = state.income()
 
         target = state.coins
         if state.settings.get("animations", True):
@@ -10051,6 +10572,7 @@ class ClickerApp:
         else:
             self._shown_coins = target
         set_text(self.coins_label, fmt(self._shown_coins))
+        set_text(self.coins_unit_label, tr("monet", "coins"))
 
         boost_text = ""
         if state.boost_active():
@@ -10062,9 +10584,9 @@ class ClickerApp:
         set_text(
             self.rate_label,
             tr(
-                f"+{fmt(state.income())} / s   ·   klik +{fmt(state.click_value())}"
+                f"+{fmt(income)} / s   ·   klik +{fmt(state.click_value())}"
                 f"{boost_text}{event_text}",
-                f"+{fmt(state.income())} / s   ·   click +{fmt(state.click_value())}"
+                f"+{fmt(income)} / s   ·   click +{fmt(state.click_value())}"
                 f"{boost_text}{event_text}",
             ),
         )
@@ -10081,9 +10603,10 @@ class ClickerApp:
                 self.audio.set_world(world.id)
             if world.id != self._planet_world:
                 self._planet_world = world.id
-                planet = load_image(f"planet_{world.id}.png", cache=False)
+                planet_name = f"planet_{world.id}.png"
+                planet = scaled_image(planet_name, width=max(1, round(112 * UI_SCALE)))
                 if planet is not None:
-                    self._planet_art = planet.subsample(4)
+                    self._planet_art = planet
                     self.world_planet.configure(image=self._planet_art)
                     # Ta sama planeta trafia też do banera świata, po prawej
                     # stronie — duża, czytelna grafika zamiast samego kadru tła.
@@ -10091,7 +10614,13 @@ class ClickerApp:
                     if banner_h < 60:
                         banner_h = 120
                     # w niskim oknie baner jest niższy — planeta też musi się zmieścić
-                    banner_planet = planet.subsample(4 if banner_h >= 110 else 6)
+                    banner_planet = scaled_image(
+                        planet_name,
+                        width=max(
+                            1,
+                            round((112 if banner_h >= 110 * UI_SCALE else 75) * UI_SCALE),
+                        ),
+                    )
                     self._banner_planet_art = banner_planet
                     if self._banner_planet_item is None:
                         self._banner_planet_item = self.world_banner.create_image(
@@ -10103,23 +10632,24 @@ class ClickerApp:
                         )
                     self.world_banner.tag_raise(self._banner_planet_item)
 
-        self.backdrop.itemconfigure(
-            self._chip_text,
-            text=tr(
-                f"mnożnik ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
-                f"multiplier ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
-            ),
+        # teksty na canvasie zmieniają się rzadko — nie ruszamy ich co klatkę
+        chip_text = tr(
+            f"mnożnik ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
+            f"multiplier ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
         )
-        self._position_chip()
-        self.backdrop.itemconfigure(
-            self._footer_left,
-            text=tr(
-                f"Zebrano łącznie {fmt(state.total_earned)}   ·   kliknięć {fmt(state.clicks)}"
-                f"   ·   {fmt(state.income())} / s",
-                f"Earned in total {fmt(state.total_earned)}   ·   clicks {fmt(state.clicks)}"
-                f"   ·   {fmt(state.income())} / s",
-            ),
+        if chip_text != getattr(self, "_chip_cache", None):
+            self._chip_cache = chip_text
+            self.backdrop.itemconfigure(self._chip_text, text=chip_text)
+            self._position_chip()
+        footer_text = tr(
+            f"Zebrano łącznie {fmt(state.total_earned)}   ·   kliknięć {fmt(state.clicks)}"
+            f"   ·   {fmt(income)} / s",
+            f"Earned in total {fmt(state.total_earned)}   ·   clicks {fmt(state.clicks)}"
+            f"   ·   {fmt(income)} / s",
         )
+        if footer_text != getattr(self, "_footer_cache", None):
+            self._footer_cache = footer_text
+            self.backdrop.itemconfigure(self._footer_left, text=footer_text)
 
         # ukryte zakładki nie marnują klatek: odświeżamy tylko widoczną,
         # a pozostałe nadrobią przy swoim _select_tab
@@ -10210,73 +10740,150 @@ class ClickerApp:
 
         if tab == "upgrades":
             for mode, button in self.mode_buttons.items():
-                selected = mode == self.buy_mode
-                button.configure(
-                    fg="#101828" if selected else TEXT_DIM,
-                    bg=GOLD if selected else CHIP_BG,
-                    activebackground=GOLD_SOFT if selected else PANEL_HOVER,
-                )
+                button.set_active(mode == self.buy_mode)
 
         self._refresh_buttons(now)
         self._refresh_daily_button()
         self._refresh_goal()
 
         if tab == "stats":
-            self.stat_vars["world"].set(f"{loc(world.name, world.en)} (×{fmt(world.multiplier)})")
-            self.stat_vars["run"].set(fmt(state.run_earned))
-            self.stat_vars["total"].set(fmt(state.total_earned))
-            self.stat_vars["clicks"].set(fmt(state.clicks))
-            self.stat_vars["income"].set(f"{fmt(state.income())} / s")
-            self.stat_vars["click"].set(fmt(state.click_value()))
-            self.stat_vars["mult"].set(f"×{fmt(state.global_multiplier() * state.boost_multiplier())}")
-            self.stat_vars["prestige"].set(
+            cards = self.stat_cards
+            cards["world"].set_value(f"{loc(world.name, world.en)} (×{fmt(world.multiplier)})")
+            cards["run"].set_value(fmt(state.run_earned))
+            cards["total"].set_value(fmt(state.total_earned))
+            cards["clicks"].set_value(fmt(state.clicks))
+            cards["income"].set_value(f"{fmt(income)} / s")
+            cards["click"].set_value(fmt(state.click_value()))
+            cards["mult"].set_value(f"×{fmt(state.global_multiplier() * state.boost_multiplier())}")
+            cards["prestige"].set_value(
                 f"{state.prestige}  (+{fmt(state.prestige * PRESTIGE_BONUS * 100)}%)"
             )
-            self.stat_vars["ach"].set(f"{unlocked_count} / {len(ACHIEVEMENTS)}")
-            self.stat_vars["quests"].set(f"{quest_done} / {len(QUESTS)}")
-            self.stat_vars["purchases"].set(fmt(state.purchases))
-            self.stat_vars["time"].set(format_duration(state.playtime))
+            cards["ach"].set_value(f"{unlocked_count} / {len(ACHIEVEMENTS)}")
+            cards["quests"].set_value(f"{quest_done} / {len(QUESTS)}")
+            cards["purchases"].set_value(fmt(state.purchases))
+            cards["time"].set_value(format_duration(state.playtime))
+
+    HEADER_CHIP_ICON = 16
+    HEADER_CHIP_HEIGHT = 30
+
+    def _build_header_chips(self) -> None:
+        """Plakietki TikTok i Discord rysowane na tapecie jako elementy Canvasu.
+
+        Obraz ma kanał alfa, więc zaokrąglone rogi mieszają się z gwiazdami —
+        zwykły widget Tk zawsze pokazałby kwadrat swojego tła.
+        """
+        self._header_font = tkfont.Font(font=ui_font(10, "bold"))
+        self._header_chips = {}
+        for key, label, source, action in (
+            ("tiktok", "TikTok", "tiktok.png", self._open_tiktok),
+            ("discord", "Discord", "discord.png", self._open_discord),
+        ):
+            bg = self.backdrop.create_image(0, 0, anchor="nw", tags="ui")
+            icon = self.backdrop.create_image(0, 0, anchor="w", tags="ui")
+            text = self.backdrop.create_text(
+                0, 0, anchor="w", text=label, font=ui_font(10, "bold"),
+                fill=TEXT_DIM, tags="ui",
+            )
+            self._header_chips[key] = {
+                "bg": bg,
+                "icon": icon,
+                "text": text,
+                "source": source,
+                "hover": False,
+                "x": None,
+                "size": (0, 0),
+                "art": None,
+                "photo": scaled_image(
+                    source, width=max(1, round(self.HEADER_CHIP_ICON * UI_SCALE))
+                ),
+            }
+            for item in (bg, icon, text):
+                self.backdrop.tag_bind(item, "<Button-1>", lambda _event, a=action: a())
+                self.backdrop.tag_bind(
+                    item, "<Enter>", lambda _event, k=key: self._hover_header_chip(k, True)
+                )
+                self.backdrop.tag_bind(
+                    item, "<Leave>", lambda _event, k=key: self._hover_header_chip(k, False)
+                )
+
+    def _header_chip_size(self, key: str) -> tuple[int, int]:
+        info = self._header_chips[key]
+        icon = round(self.HEADER_CHIP_ICON * UI_SCALE)
+        label = self.backdrop.itemcget(info["text"], "text")
+        width = icon + round(38 * UI_SCALE) + self._header_font.measure(label)
+        return width, round(self.HEADER_CHIP_HEIGHT * UI_SCALE)
+
+    def _paint_header_chip(self, key: str) -> None:
+        info = self._header_chips[key]
+        width, height = info["size"]
+        if width < 2 or height < 2:
+            return
+        radius = max(6, height // 2)
+        art = ui_gfx.button_background(
+            width, height, "chip_hover" if info["hover"] else "chip", radius=radius
+        )
+        info["art"] = art
+        if art is not None:
+            self.backdrop.itemconfigure(info["bg"], image=art)
+        self.backdrop.itemconfigure(info["icon"], image=info["photo"])
+        self.backdrop.itemconfigure(info["text"], fill=TEXT if info["hover"] else TEXT_DIM)
+
+    def _hover_header_chip(self, key: str, hover: bool) -> None:
+        info = self._header_chips.get(key)
+        if info is None or info["hover"] == hover:
+            return
+        info["hover"] = hover
+        self._paint_header_chip(key)
+        try:
+            self.backdrop.configure(cursor="hand2" if hover else "")
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            return
+
+    def _place_header_chips(self, right: float, middle: float) -> None:
+        """Układa plakietki od prawej: Discord, TikTok — tuż przed mnożnikiem."""
+        gap = round(8 * UI_SCALE)
+        for key in ("discord", "tiktok"):
+            info = self._header_chips.get(key)
+            if info is None:
+                continue
+            size = self._header_chip_size(key)
+            x = right - size[0]
+            if x != info["x"] or size != info["size"]:
+                info["x"] = x
+                info["size"] = size
+                pad = round(12 * UI_SCALE)
+                self.backdrop.coords(info["bg"], x, middle - size[1] / 2)
+                self.backdrop.coords(info["icon"], x + pad, middle)
+                self.backdrop.coords(
+                    info["text"],
+                    x + pad + round(self.HEADER_CHIP_ICON * UI_SCALE) + round(7 * UI_SCALE),
+                    middle,
+                )
+                self._paint_header_chip(key)
+            right = x - gap
 
     def _position_chip(self) -> None:
+        """Mnożnik w szklanej kapsule; reszta nagłówka układa się od niego w lewo."""
         box = self.backdrop.bbox(self._chip_text)
         if box is None:
             return
         left, top, right, bottom = box
-        coords = (left - 14, top - 8, right + 14, bottom + 8)
-        if coords != getattr(self, "_chip_coords", None):
-            self._chip_coords = coords
-            self.backdrop.coords(self._chip_bg, *coords)
-        self._place_discord_button()
-        self._place_tiktok_button()
-
-    def _chip_right_edge(self) -> float:
-        box = self.backdrop.bbox(self._chip_text)
-        return box[0] - 18 if box else max(160, self.root.winfo_width() - 200)
-
-    def _place_discord_button(self) -> None:
-        """Przycisk Discord stoi w naglowku, po lewej stronie plakietki z mnoznikiem."""
-        button = self.discord_button
-        if button is None:
-            return
-        x = max(150, self._chip_right_edge())
-        # `refresh` leci ~20 razy na sekundę; place() tylko gdy naprawdę się rusza
-        if x != getattr(self, "_discord_x", None):
-            self._discord_x = x
-            button.place(x=x, y=48, anchor="e")
-
-    def _place_tiktok_button(self) -> None:
-        """Przycisk TikTok stoi obok Discorda, po jego lewej stronie."""
-        button = self.tiktok_button
-        if button is None:
-            return
-        right = self._chip_right_edge()
-        discord = self.discord_button
-        if discord is not None:
-            right -= max(discord.winfo_reqwidth(), 90) + 8
-        x = max(150, right)
-        if x != getattr(self, "_tiktok_x", None):
-            self._tiktok_x = x
-            button.place(x=x, y=48, anchor="e")
+        pad_x = round(15 * UI_SCALE)
+        pad_y = round(8 * UI_SCALE)
+        width = int(right - left + 2 * pad_x)
+        height = int(bottom - top + 2 * pad_y)
+        middle = (top + bottom) / 2
+        if (width, height) != getattr(self, "_chip_size", None):
+            self._chip_size = (width, height)
+            self._chip_art = ui_gfx.panel(
+                width, height, height // 2, "#101d31", "#0a1424",
+                mix(LINE, GOLD, 0.45), sheen=0.05,
+            )
+            if self._chip_art is not None:
+                self.backdrop.itemconfigure(self._chip_bg, image=self._chip_art)
+                self.backdrop.coords(self._chip_bg, left - pad_x, top - pad_y)
+                self.backdrop.tag_lower(self._chip_bg, self._chip_text)
+        self._place_header_chips(left - pad_x - round(10 * UI_SCALE), middle)
 
     def _open_url(self, url: str) -> None:
         """Otwiera adres w domyslnej przegladarce (fallback: systemowy startfile)."""
@@ -10384,7 +10991,13 @@ class ClickerApp:
         """Czy na wierzchu jest nasze okno: modal albo okno konta/odzyskiwania/kodu/pomocy."""
         if self._modal is not None:
             return True
-        for name in ("_account_dialog", "_recover_dialog", "_code_dialog", "_help_dialog"):
+        for name in (
+            "_account_dialog",
+            "_recover_dialog",
+            "_code_dialog",
+            "_snapshots_dialog",
+            "_help_dialog",
+        ):
             window = getattr(self, name, None)
             if window is None:
                 continue
@@ -10415,7 +11028,7 @@ class ClickerApp:
         body.pack(padx=30, pady=(16, 20))
         tk.Label(
             body, text=tr("Skróty i pomoc", "Shortcuts and help"),
-            font=(FONT, 15, "bold"), fg=TEXT, bg=PANEL,
+            font=ui_font(15, "bold"), fg=TEXT, bg=PANEL,
         ).pack(anchor="w")
         lines = (
             (tr("Spacja", "Space"), tr("kliknięcie monety", "click the coin")),
@@ -10429,11 +11042,11 @@ class ClickerApp:
         grid.pack(anchor="w", pady=(10, 12))
         for index, (key, desc) in enumerate(lines):
             tk.Label(
-                grid, text=key, font=(FONT, 9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG,
+                grid, text=key, font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG,
                 padx=8, pady=2,
             ).grid(row=index, column=0, sticky="w", pady=3, padx=(0, 10))
             tk.Label(
-                grid, text=desc, font=(FONT, 9), fg=TEXT_DIM, bg=PANEL, anchor="w"
+                grid, text=desc, font=ui_font(9), fg=TEXT_DIM, bg=PANEL, anchor="w"
             ).grid(row=index, column=1, sticky="w", pady=3)
         self._help_dialog = window
         window.bind("<Destroy>", self._forget_help)
@@ -10921,20 +11534,30 @@ class ClickerApp:
             self._actions.append(time.strftime("%H:%M:%S") + " " + text)
             del self._actions[:-15]
         set_text(self.toast_label, text)
-        self._fade_toast(0)
+        self._toast_fade = 0.0
+        if self.state.settings.get("animations", True):
+            self.animator.track(
+                "toast", self._toast_fade_step, every_ms=FRAME_MS, owner=self.root, tag="app"
+            )
+        else:
+            self.animator.stop("toast")
+            self.toast_label.configure(fg=GOLD_SOFT)
         if self._toast_job is not None:
             self.root.after_cancel(self._toast_job)
         self._toast_job = self.root.after(3600, lambda: set_text(self.toast_label, ""))
 
-    def _fade_toast(self, step: int) -> None:
-        if not self.state.settings.get("animations", True):
-            self.toast_label.configure(fg=GOLD_SOFT)
-            return
-        if not self.toast_label.winfo_exists():
-            return
-        self.toast_label.configure(fg=mix(PANEL, GOLD_SOFT, min(1.0, step / 6)))
-        if step < 6:
-            self.root.after(28, self._fade_toast, step + 1)
+    def _toast_fade_step(self, dt: float) -> bool:
+        """Rozjaśnianie toastu w ~170 ms: jeden wpis zamiast łańcucha after()."""
+        label = self.toast_label
+        if label is None:
+            return False
+        self._toast_fade += dt
+        ratio = min(1.0, self._toast_fade / 0.17)
+        try:
+            label.configure(fg=mix(PANEL, GOLD_SOFT, ratio))
+        except tk.TclError:
+            return False
+        return ratio < 1.0
 
     # --- złota moneta ---
 
@@ -11246,7 +11869,7 @@ class ClickerApp:
                 )
             )
             return
-        buttons: list[tuple[str, bool, Callable[[], None]]] = []
+        rows: list[tuple[int, str, str]] = []
         for item in items[:3]:
             try:
                 rev = int(item.get("rev") or 0)
@@ -11254,26 +11877,73 @@ class ClickerApp:
                 coins = float(item.get("coins") or 0)
             except (AttributeError, TypeError, ValueError):
                 continue
-            when = time.strftime("%d.%m %H:%M", time.localtime(saved_at)) if saved_at else "—"
-            label = tr(f"{when} · {fmt(coins)} monet", f"{when} · {fmt(coins)} coins")
-            buttons.append((label, False, lambda r=rev: self._restore_snapshot(r)))
-        buttons.append((tr("Zamknij", "Close"), True, self._close_modal))
-        self._queue_modal(
-            lambda: self._open_modal(
-                title=tr("Migawki zapisu", "Save snapshots"),
-                headline=tr("Wybierz kopię, do której chcesz wrócić", "Pick the copy to go back to"),
-                note=tr(
-                    "Przywrócenie nadpisze obecny zapis na koncie.",
-                    "Restoring overwrites the current save on the account.",
-                ),
-                buttons=buttons,
-                glyph="⧉",
-                accent=INFO,
+            when = (
+                time.strftime("%d.%m.%Y · %H:%M", time.localtime(saved_at)) if saved_at else "—"
             )
+            rows.append((rev, when, fmt(coins)))
+        if rows:
+            self._open_snapshots_window(rows)
+
+    def _open_snapshots_window(self, rows: list[tuple[int, str, str]]) -> None:
+        """Lista migawek na tej samej płycie co okno konta: karta + pigułka w wierszu."""
+        self._close_snapshots_window()
+        window = tk.Toplevel(self.root)
+        window.title(tr("Migawki zapisu", "Save snapshots"))
+        window.configure(bg=PANEL)
+        window.resizable(False, False)
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", self._close_snapshots_window)
+        self._snapshots_dialog = window
+
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Migawki zapisu", "Save snapshots"),
+            tr(
+                "Wybierz kopię, do której chcesz wrócić. Przywrócenie nadpisze obecny zapis "
+                "na koncie.",
+                "Pick the copy to go back to. Restoring overwrites the current save on the "
+                "account.",
+            ),
+            "refresh",
+            width=540,
+            accent=INFO,
         )
+        panel.pack()
+        body = panel.body
+
+        for rev, when, coins in rows:
+            row = ui_rows.DialogRow(
+                body,
+                title=when,
+                desc=tr(
+                    f"{coins} monet  ·  zapis #{rev}", f"{coins} coins  ·  save #{rev}"
+                ),
+                icon_name="refresh",
+                action=tr("Przywróć", "Restore"),
+                command=lambda r=rev: self._restore_snapshot(r),
+            )
+            row.pack(fill="x", pady=(0, 6))
+
+        footer = tk.Frame(body, bg=PANEL)
+        footer.pack(fill="x", pady=(6, 0))
+        self._button(
+            footer, tr("Zamknij", "Close"), self._close_snapshots_window, fg=MUTED
+        ).pack(side="left")
+
+        panel.fit()
+        window.update_idletasks()
+        x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
+        y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
+        window.geometry(f"+{x}+{y}")
+
+    def _close_snapshots_window(self) -> None:
+        window = getattr(self, "_snapshots_dialog", None)
+        self._snapshots_dialog = None
+        if window is not None and window.winfo_exists():
+            window.destroy()
 
     def _restore_snapshot(self, rev: int) -> None:
-        self._close_modal()
+        self._close_snapshots_window()
         token = str(self.state.account.get("token") or "")
         if not token:
             return
@@ -11282,10 +11952,20 @@ class ClickerApp:
 
     # --- pętla i zapis ---
 
-    def _tick(self) -> None:
-        now = time.perf_counter()
-        delta = min(max(now - self._last_tick, 0.0), 5.0)
-        self._last_tick = now
+    def _tick_step(self, dt: float) -> bool:
+        """Logika gry 30 razy na sekundę. Błąd jednego kroku nie zabija zegara."""
+        try:
+            self._tick_frame(dt)
+        except Exception:  # noqa: BLE001 - gra musi działać dalej, błąd idzie do logu
+            now = time.perf_counter()
+            if now - getattr(self, "_tick_error_at", 0.0) > 30.0:
+                self._tick_error_at = now
+                append_error_log(f"tick gry:\n{traceback.format_exc()}")
+        return True
+
+    def _tick_frame(self, dt: float) -> None:
+        delta = min(max(dt, 0.0), 5.0)
+        self._last_tick = time.perf_counter()
 
         self.state.playtime += delta
         passive = self.state.income() * delta
@@ -11296,6 +11976,12 @@ class ClickerApp:
             self.audio.poll()
         self._tick_golden()
         self._tick_onboarding()
+        tint_now = time.perf_counter()
+        if tint_now - getattr(self, "_tint_at", 0.0) >= 0.2:
+            # po zmianie układu aryny (krok samouczka, karta celu) tła muszą
+            # wrócić na gradient — rzadko, bo to kilkanaście wywołań Tcl
+            self._tint_at = tint_now
+            self._tint_arena()
         self._poll_daily()
         self._poll_events()
         self._poll_snapshots()
@@ -11334,15 +12020,15 @@ class ClickerApp:
         self.refresh()
         self._poll_updates()
         self._poll_sync()
+        self._poll_cloud_restore()
         self._poll_players()
         if getattr(self, "_current_tab", "") == "players":
             # ranking sam się odświeża, gdy ktoś na niego patrzy
             self._refresh_players()
-        self.root.after(TICK_MS, self._tick)
 
     def _autosave(self) -> None:
         if self.state.settings.get("autosave", True):
-            save_state(self.state)
+            save_state_async(self.state)
         if self.state.account.get("token") and time.time() - self._last_push >= SYNC_PUSH_EVERY:
             self._push_cloud()
         self.root.after(AUTOSAVE_MS, self._autosave)
@@ -11377,19 +12063,14 @@ class ClickerApp:
         if self._toast_job is not None:
             self.root.after_cancel(self._toast_job)
             self._toast_job = None
-        # stara pętla gwiazd rysowałaby po zniszczonym canvasie i dublowała animację
-        if self._star_job is not None:
-            try:
-                self.root.after_cancel(self._star_job)
-            except tk.TclError:
-                pass
-            self._star_job = None
-        if self._avatar_job is not None:
-            try:
-                self.root.after_cancel(self._avatar_job)
-            except tk.TclError:
-                pass
-            self._avatar_job = None
+        # jeden zegar: żadna animacja nie może zostać z zaplanowaną klatką na
+        # zniszczonym płótnie ani odpalić się drugi raz na nowym
+        self.animator.stop_all()
+        # okno efektu było dzieckiem starego okna — następny efekt zbuduje nowe
+        stage = getattr(self, "_celebration_stage", None)
+        if stage is not None:
+            stage.close()
+            self._celebration_stage = None
         current = getattr(self, "_current_tab", "upgrades")
         golden = getattr(self, "golden_coin", None)
         if golden is not None:
@@ -11405,8 +12086,8 @@ class ClickerApp:
             "setting_switches",
             "tabs",
             "tab_buttons",
-            "stat_vars",
-            "profile_vars",
+            "stat_cards",
+            "profile_cards",
             "players_buttons",
             "board_sort_buttons",
             "mode_buttons",
@@ -11417,18 +12098,20 @@ class ClickerApp:
         ):
             getattr(self, name).clear()
         self.account_dialog_buttons = {}
-        self.account_status = None
+        self.account_card = None
         self.creator_entry = None
         self.creator_button = None
-        self.creator_status = None
+        self.creator_card = None
         self._creator_text = ""
-        self.update_status = None
+        self.update_card = None
         self.update_entry = None
         self.volume_slider = None
         self.sfx_slider = None
-        self.sfx_label = None
+        self.volume_card = None
+        self.sfx_card = None
         self._recover_dialog = None
         self._code_dialog = None
+        self._snapshots_dialog = None
         self._help_dialog = None
         self.save_status = None
         self.toast_label = None
@@ -11453,7 +12136,7 @@ class ClickerApp:
         self._logo_art = None
         self._stars = []
         self._build()
-        self._animate_stars()
+        self._start_animations()
         self._select_tab(current)
         self.refresh()
         self._refresh_account_ui()
@@ -11484,6 +12167,10 @@ class ClickerApp:
     def _on_close(self) -> None:
         if self._celebration is not None:
             self._celebration._finish()
+        stage = getattr(self, "_celebration_stage", None)
+        if stage is not None:
+            stage.close()
+            self._celebration_stage = None
         save_state(self.state)
         token = str(self.state.account.get("token") or "")
         if token:
@@ -11501,13 +12188,14 @@ class ClickerApp:
             except (tk.TclError, OSError):
                 pass
         # zaplanowane klatki animacji nie mogą odpalić się po zniszczeniu okna
-        for name in ("_tick_job", "_star_job", "_toast_job", "_underline_job", "_avatar_job"):
-            job = getattr(self, name, None)
-            if job:
-                try:
-                    self.root.after_cancel(job)
-                except (tk.TclError, ValueError):
-                    pass
+        if self._toast_job is not None:
+            try:
+                self.root.after_cancel(self._toast_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._toast_job = None
+        self.animator.stop_all()
+        set_timer_resolution(False)
         self.root.destroy()
 
 

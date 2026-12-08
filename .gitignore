@@ -34,6 +34,12 @@ klikacz_save.old.json
 
 trailer/
 
+# Zrzuty ekranu i szkice z harnessów (_mockups) — generowane lokalnie, nie do repo
+_mockups/shots/
+_mockups/preview/
+_mockups/__pycache__/
+_mockups/*.png
+
 aurumfall_error.log
 assets/audio/music_*.mp3
 assets/audio/music_*_level.wav
