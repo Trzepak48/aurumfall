@@ -122,6 +122,54 @@ try:
 except Exception as exc:  # noqa: BLE001
     check("celebracja: wyjatek", False, repr(exc))
 
+# --- 3b. cinematic: odkrycie po zakupie i osobna podroz ---
+try:
+    import ui_cinematic
+
+    app.state.coins = 1e30
+    app.state.prestige = 999
+    app.state.worlds = ["earth"]
+    app.state.world_id = "earth"
+    app.select_world("moon")
+    # scena powstaje po jednej klatce pulsowania karty swiata
+    pump(root, 0.05)
+    reveal = app._cinematic
+    # klatka jest gotowa od razu po powstaniu sceny; pompowanie zegara po
+    # zakupie trwa dluzej (przebudowa planszy) i moze domknac scene
+    photo_ok = reveal is not None and reveal._photo is not None
+    item_ok = reveal is not None and reveal._image_item is not None
+    tracked = any(k.startswith("cinematic:") for k in app.animator._order)
+    painted = len(reveal.canvas.find_withtag(ui_cinematic.TAG)) if reveal else 0
+    check("cinematic: klatka złożona", photo_ok and item_ok)
+    check("cinematic: wpis w zegarze", tracked)
+    check("cinematic: obraz na plotnie", painted >= 1, str(painted))
+    reveal.finish()
+    pump(root, 0.3)
+    check("cinematic: po odkryciu czysto", app._cinematic is None)
+    # podroz: wybor posiadanego swiata to inna, krotsza scena
+    app.state.worlds = ["earth", "moon"]
+    app.state.world_id = "earth"
+    app.select_world("moon")
+    # scena powstaje po jednej klatce pulsowania karty swiata
+    pump(root, 0.05)
+    travel = app._cinematic
+    check("cinematic: podroz po zmianie swiata",
+          isinstance(travel, ui_cinematic.WorldTravel))
+    # scena powstaje synchronicznie, a przebudowa planszy moze trwac
+    # ponad sekunde, wiec nie pompujemy zegara przed tym sprawdzeniem
+    pump(root, 0.10)
+    if travel is not None:
+        check("cinematic: podroz krotsza od odkrycia",
+              travel.duration < ui_cinematic.REVEAL_TIME["moon"],
+              f"{travel.duration:.2f}s")
+        travel.finish()
+    pump(root, 0.3)
+    check("cinematic: po podrozy czysto", app._cinematic is None)
+    check("cinematic: brak wpisow w zegarze",
+          not any(k.startswith("cinematic:") for k in app.animator._order))
+except Exception as exc:  # noqa: BLE001
+    check("cinematic: wyjatek", False, repr(exc))
+
 # --- 4. przebudowa UI: jezyk PL->EN->PL bez dublowania petli ---
 try:
     app._set_language("en")
@@ -177,7 +225,8 @@ try:
     app._hide_golden()
     pump(root, 0.2)
     check("zlota moneta: po ukryciu zero elementow",
-          len(app.golden_coin.find_all()) == 0, str(len(app.golden_coin.find_all())))
+          len(app.golden_coin.canvas.find_all()) == 0,
+          str(len(app.golden_coin.canvas.find_all())))
     check("zlota moneta: wpis usuniety",
           not app.animator.running(f"golden:{id(app.golden_coin)}"))
 except Exception as exc:  # noqa: BLE001

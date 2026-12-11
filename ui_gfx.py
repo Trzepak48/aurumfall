@@ -208,6 +208,7 @@ def plate_image(
     light: float = 0.055,
     glow_alpha: int = 70,
     glow_blur: int = 14,
+    alpha: int = 255,
 ):
     """Płyta panelu: gradient, światło z góry, złota krawędź i jej poświata."""
     body = vertical_gradient((width, height), top, bottom)
@@ -239,7 +240,11 @@ def plate_image(
     )
     # jaśniejszy refleks na górnej krawędzi — szkło odcina się od tła
     painter.line((radius, 1, width - radius, 1), fill=T.rgba(T.lighten(border, 0.45), 120), width=1)
-    return Image.alpha_composite(body, edge)
+    art = Image.alpha_composite(body, edge)
+    if alpha < 255:
+        # szkło: płyta przepuszcza tło, więc gwiazdy za nagłówkiem nadal migają
+        art.putalpha(art.getchannel("A").point(lambda value: value * max(0, alpha) // 255))
+    return art
 
 
 def plate(
@@ -252,14 +257,17 @@ def plate(
     light: float = 0.055,
     glow_alpha: int = 70,
     glow_blur: int = 14,
+    alpha: int = 255,
 ) -> tk.PhotoImage | None:
     """Gradientowa płyta gotowa dla Tk (cache po rozmiarze i kolorach)."""
     if not _PIL or width < 4 or height < 4:
         return None
-    key = ("plate", width, height, radius, top, bottom, border, light, glow_alpha, glow_blur)
+    key = ("plate", width, height, radius, top, bottom, border, light, glow_alpha, glow_blur, alpha)
     return _cached(
         key,
-        lambda: plate_image(width, height, radius, top, bottom, border, light, glow_alpha, glow_blur),
+        lambda: plate_image(
+            width, height, radius, top, bottom, border, light, glow_alpha, glow_blur, alpha
+        ),
     )
 
 
@@ -320,6 +328,36 @@ def button_background(
     return panel(width, height, radius, "#132239", "#0c1728", T.LINE, sheen=0.05)
 
 
+def underline(width: int, height: int, color: str = T.GOLD) -> tk.PhotoImage | None:
+    """Złoty pasek pod zakładką: gradient w poziomie i miękkie końce.
+
+    Płaski prostokąt kończył się ostrym cięciem i wyglądał jak zaznaczenie
+tekstu; pasek ma jasny rdzeń i przygasa ku brzegom, więc czyta się jak
+    podświetlenie, nie jak kreska. Szerokość jest kwantyzowana po stronie
+    wołającego, bo podkreślenie animuje się między zakładkami.
+    """
+    if not _PIL or width < 4 or height < 2:
+        return None
+    key = ("underline", width, height, color)
+
+    def build():
+        img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        r, g, b = T.rgb(color)
+        centre = (width - 1) / 2
+        mid_row = height // 2
+        for x in range(width):
+            fade = 1.0 - abs(x - centre) / max(1.0, centre)
+            alpha = int(255 * (0.40 + 0.60 * fade))
+            for y in range(height):
+                if y == mid_row:
+                    img.putpixel((x, y), (min(255, r + 30), min(255, g + 30), min(255, b + 30), alpha))
+                else:
+                    img.putpixel((x, y), (r, g, b, int(alpha * 0.62)))
+        return img
+
+    return _cached(key, build)
+
+
 def progress_bar(width: int, height: int, ratio: float, gold: bool = True) -> tk.PhotoImage | None:
     """Pasek postępu jako gotowy obraz (tło + wypełnienie + refleks)."""
     if not _PIL or width < 4 or height < 2:
@@ -330,7 +368,8 @@ def progress_bar(width: int, height: int, ratio: float, gold: bool = True) -> tk
     def build():
         img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         d = ImageDraw.Draw(img)
-        d.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=T.rgba("#1b2a44", 150))
+        # rowek w kolorze linii paneli — na ciemnej płycie musi być widoczny
+        d.rounded_rectangle((0, 0, width - 1, height - 1), radius=height // 2, fill=T.rgba(T.LINE, 240))
         if ratio > 0:
             fill_w = max(height, int(width * ratio))
             bar = Image.new("RGBA", (fill_w, height), (0, 0, 0, 0))

@@ -21,6 +21,11 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 W, H = 2880, 1920
 
+# generator światów (mapy 8K, pola gęstości) leży w tools/spacegen
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from spacegen import WORLDS as SPACE_WORLDS  # noqa: E402
+from spacegen import hero as space_hero  # noqa: E402
+
 
 # ------------------------------------------------------------------ szum ---
 
@@ -158,27 +163,27 @@ def _bloom(layer: np.ndarray, radius: float) -> np.ndarray:
 # Kompozycja kadru: każdy świat ma własny, duży obiekt w tle.
 # pos = (x, y) w ułamkach kadru, size = średnica w ułamkach wysokości.
 HEROES: dict[str, dict] = {
-    "earth": {"pos": (0.920, 0.520), "size": 0.520, "blur": 1.5,
+    "earth": {"pos": (0.880, 0.520), "size": 0.500, "blur": 1.5,
               "glow": (0.32, 0.58, 0.95, 0.55)},
     "moon": {"pos": (0.085, 0.470), "size": 0.420, "blur": 1.1,
              "glow": (0.70, 0.74, 0.88, 0.32)},
     "mars": {"pos": (0.095, 0.500), "size": 0.430, "blur": 1.0, "gain": 1.18,
              "glow": (0.95, 0.46, 0.26, 0.45)},
-    "saturn": {"pos": (0.900, 0.500), "size": 0.500, "blur": 1.1, "gain": 1.12,
+    "saturn": {"pos": (0.880, 0.500), "size": 0.470, "blur": 1.1, "gain": 1.12,
                "glow": (0.88, 0.82, 0.64, 0.38)},
     "galaxy": {"pos": (0.175, 0.430), "size": 0.500, "blur": 0.7, "gain": 1.25,
                "glow": (0.62, 0.46, 0.95, 0.50)},
-    "nebula": {"pos": (0.880, 0.500), "size": 0.440, "blur": 1.3, "gain": 1.22,
+    "nebula": {"pos": (0.860, 0.500), "size": 0.420, "blur": 1.3, "gain": 1.18,
                "glow": (0.32, 0.82, 0.75, 0.48)},
-    "quasar": {"pos": (0.885, 0.450), "size": 0.500, "blur": 0.8,
+    "quasar": {"pos": (0.860, 0.450), "size": 0.460, "blur": 0.8,
                "glow": (0.58, 0.75, 1.0, 0.30)},
     "void": {"pos": (0.115, 0.550), "size": 0.380, "blur": 1.0, "gain": 1.30,
              "glow": (0.36, 0.78, 0.52, 0.34)},
-    "singularity": {"pos": (0.885, 0.500), "size": 0.480, "blur": 0.8,
+    "singularity": {"pos": (0.860, 0.500), "size": 0.440, "blur": 0.8,
                     "glow": (1.0, 0.80, 0.40, 0.52)},
     "dream": {"pos": (0.120, 0.470), "size": 0.400, "blur": 1.3, "gain": 1.22,
               "glow": (0.72, 0.60, 1.0, 0.46)},
-    "aurum": {"pos": (0.885, 0.520), "size": 0.470, "blur": 1.1, "gain": 1.48,
+    "aurum": {"pos": (0.865, 0.500), "size": 0.460, "blur": 1.1, "gain": 1.30,
               "glow": (1.0, 0.78, 0.32, 0.52)},
 }
 
@@ -313,7 +318,7 @@ def build_background(world: str, palette: dict) -> np.ndarray:
     ):
         clouds = fbm(W, H, 6, rng, base=scale)
         clouds = np.clip((clouds - 0.46) * 2.4, 0.0, 1.0) ** 1.45
-        image += color[None, None, :] * (clouds * gain)[..., None]
+        image += color[None, None, :] * (clouds * gain * 0.85)[..., None]
 
     # włókna: drobny szum tylko tam, gdzie mgławica jest gęsta
     thread = fbm(W, H, 4, rng, base=13)
@@ -391,49 +396,49 @@ PALETTES: dict[str, dict] = {
     },
     "galaxy": {
         "top": (24, 18, 52), "bottom": (6, 5, 16),
-        "accent": (130, 90, 220), "accent_gain": 0.34, "accent2": (220, 150, 255), "accent2_gain": 0.16,
-        "glow": (0.78, 0.28, 0.42, 0.45, (200, 150, 255)),
-        "mist_gain": 0.14,
+        "accent": (130, 90, 220), "accent_gain": 0.07, "accent2": (220, 150, 255), "accent2_gain": 0.03,
+        "glow": (0.78, 0.28, 0.42, 0.32, (200, 150, 255)),
+        "mist_gain": 0.05,
         "stars": 1500, "star_gain": 0.9, "star_tint": (235, 220, 255),
     },
     "nebula": {
         "top": (10, 34, 44), "bottom": (3, 9, 14),
-        "accent": (70, 210, 195), "accent_gain": 0.36, "accent2": (200, 120, 240), "accent2_gain": 0.18,
-        "glow": (0.30, 0.42, 0.30, 0.30, (120, 240, 220)),
+        "accent": (70, 210, 195), "accent_gain": 0.08, "accent2": (200, 120, 240), "accent2_gain": 0.03,
+        "glow": (0.30, 0.42, 0.30, 0.26, (120, 240, 220)),
         "stars": 1400, "star_gain": 0.9, "star_tint": (215, 255, 250),
     },
     "quasar": {
         "top": (18, 26, 56), "bottom": (5, 7, 18),
-        "accent": (110, 160, 255), "accent_gain": 0.32, "accent2": (235, 245, 255), "accent2_gain": 0.22,
+        "accent": (110, 160, 255), "accent_gain": 0.06, "accent2": (235, 245, 255), "accent2_gain": 0.03,
         "glow": (0.5, 0.5, 0.26, 0.55, (200, 225, 255)),
-        "mist_gain": 0.10,
+        "mist_gain": 0.05,
         "stars": 1600, "star_gain": 1.0, "star_tint": (235, 245, 255),
     },
     "void": {
         "top": (8, 14, 16), "bottom": (2, 4, 5),
-        "accent": (50, 160, 90), "accent_gain": 0.20, "accent2": (120, 255, 170), "accent2_gain": 0.08,
-        "mist_gain": 0.06,
+        "accent": (50, 160, 90), "accent_gain": 0.05, "accent2": (120, 255, 170), "accent2_gain": 0.02,
+        "mist_gain": 0.03,
         "stars": 700, "star_gain": 0.75, "star_tint": (200, 255, 220), "min_light": 0.15,
     },
     "singularity": {
         "top": (46, 34, 8), "bottom": (10, 7, 3),
-        "accent": (240, 190, 80), "accent_gain": 0.34, "accent2": (255, 235, 170), "accent2_gain": 0.18,
-        "glow": (0.5, 0.5, 0.30, 0.55, (255, 210, 120)),
+        "accent": (240, 190, 80), "accent_gain": 0.05, "accent2": (255, 235, 170), "accent2_gain": 0.02,
+        "glow": (0.5, 0.5, 0.30, 0.38, (255, 210, 120)),
         "planet": (0.30, 0.62, 0.20, rgb(255, 240, 190), rgb(190, 130, 30)),
-        "mist_gain": 0.12,
+        "mist_gain": 0.05,
         "stars": 1200, "star_gain": 0.9, "star_tint": (255, 235, 200),
     },
     "dream": {
         "top": (28, 24, 58), "bottom": (7, 6, 18),
-        "accent": (150, 130, 250), "accent_gain": 0.34, "accent2": (235, 200, 255), "accent2_gain": 0.20,
-        "glow": (0.34, 0.36, 0.36, 0.34, (190, 170, 255)),
+        "accent": (150, 130, 250), "accent_gain": 0.06, "accent2": (235, 200, 255), "accent2_gain": 0.03,
+        "glow": (0.34, 0.36, 0.36, 0.26, (190, 170, 255)),
         "stars": 1500, "star_gain": 0.85, "star_tint": (230, 220, 255), "min_light": 0.2,
     },
     "aurum": {
         "top": (44, 30, 6), "bottom": (9, 6, 2),
-        "accent": (245, 197, 66), "accent_gain": 0.36, "accent2": (255, 235, 160), "accent2_gain": 0.20,
-        "glow": (0.5, 0.18, 0.34, 0.42, (255, 205, 90)),
-        "mist_gain": 0.12,
+        "accent": (245, 197, 66), "accent_gain": 0.06, "accent2": (255, 235, 160), "accent2_gain": 0.03,
+        "glow": (0.5, 0.18, 0.34, 0.30, (255, 205, 90)),
+        "mist_gain": 0.05,
         "stars": 1300, "star_gain": 0.95, "star_tint": (255, 240, 200),
     },
 }
@@ -615,7 +620,8 @@ def _gold_dust(image: np.ndarray, rng: np.random.Generator, palette: dict) -> No
     layer = layer.resize((width, height), Image.BICUBIC).filter(ImageFilter.GaussianBlur(0.8))
     mask = np.asarray(layer, dtype=np.float32)[..., None] / 255.0
     accent = np.array(palette["accent"], dtype=np.float32) / 255.0
-    image += accent[None, None, :] * mask * 0.65
+    # pył ma być akcentem, nie złotą mgłą na całym kadrze
+    image += accent[None, None, :] * mask * 0.18
 
 
 _BACK_PROPS = {"sun", "beams", "mist"}
@@ -1751,14 +1757,33 @@ def build_planet(world: str, palette: dict) -> Image.Image:
     return _sharpen_rgba(image, 140)
 
 
+SPACE_HERO = 1024
+
+
 def write_planets(only: list[str] | None = None) -> None:
-    for world, palette in PALETTES.items():
+    """Planety z nowego generatora: mapy 8K dla Układu, pola gęstości dla reszty.
+
+    Stary `build_planet` został w pliku jako odniesienie, ale miniatury,
+    banery i karta zakupu korzystają już wyłącznie z tych modeli.
+    """
+    for world in SPACE_WORLDS:
         if only and world not in only:
             continue
-        image = build_planet(world, palette)
+        image = space_hero(world, PLANET_SIZE)
         target = ASSETS / f"planet_{world}.png"
         image.save(target, "PNG", optimize=True)
         print(f"planet_{world}.png  {target.stat().st_size / 1024:.0f} KB")
+
+
+def write_space_heroes(only: list[str] | None = None) -> None:
+    """Większe klatki do cinematicu zakupu i animacji podróży."""
+    for world in SPACE_WORLDS:
+        if only and world not in only:
+            continue
+        image = space_hero(world, SPACE_HERO)
+        target = ASSETS / f"space_hero_{world}.png"
+        image.save(target, "PNG", optimize=True)
+        print(f"space_hero_{world}.png  {target.stat().st_size / 1024:.0f} KB")
 
 
 
@@ -3769,8 +3794,10 @@ if __name__ == "__main__":
             image.save(target, "PNG")
             print(f"{target}  {time.time() - start:.1f}s")
     # Najpierw planety: tła korzystają z ich realistycznych grafik.
-    if what in ("all", "planets"):
+    if what in ("all", "planets", "space"):
         write_planets(only or None)
+    if what in ("all", "space"):
+        write_space_heroes(only or None)
     if what in ("all", "bg"):
         write_backgrounds(only or None)
     if what in ("all", "art"):

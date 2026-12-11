@@ -63,6 +63,7 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog
 
+import ui_cinematic
 import ui_fonts
 import ui_gfx
 import ui_rows
@@ -107,7 +108,6 @@ DANGER = "#ff9a9a"
 CHIP_BG = "#17263f"
 BUTTON_BG = "#152238"
 BUTTON_BG_ACTIVE = "#1e3050"
-ROW_BG = "#0e1a2e"
 ROW_READY = "#122340"
 ROW_HOVER = "#172b4d"
 INFO = "#9fd0ff"
@@ -177,6 +177,10 @@ def set_timer_resolution(high: bool) -> None:
 
 FRAME_MS = 16
 FRAME_S = FRAME_MS / 1000.0
+# scena rusza po jednej klatce pulsowania karty świata: wypiek tła, karty i
+# smug trwa część sekundy i blokuje wątek, a gracz ma najpierw zobaczyć
+# odpowiedź na kliknięcie
+CINEMA_BUILD_MS = 16
 _PERF_TRACE = bool(os.environ.get("AURUMFALL_PERF"))
 
 
@@ -603,6 +607,14 @@ WEEKLY_GOLDEN_TARGET = 10
 # --- skalowanie interfejsu ------------------------------------------------
 UI_SCALES: tuple[int, ...] = (80, 90, 100)
 
+# Jakość efektów tła: (liczba drobinek pyłu, ms między klatkami sceny).
+# „high” to dotychczasowy wygląd — pozostałe poziomy są dla słabszych komputerów.
+EFFECT_QUALITY: dict[str, tuple[int, int]] = {
+    "low": (0, 100),
+    "medium": (6, 50),
+    "high": (10, 33),
+}
+
 # --- onboarding pierwszych 60 sekund --------------------------------------
 ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
     ("Kliknij monetę kilka razy — tak zarabiasz.", "Click the coin a few times — that is how you earn."),
@@ -669,6 +681,7 @@ DEFAULT_SETTINGS: dict[str, bool | int | str] = {
     "sfx_volume": 70,
     "beta": False,
     "animations": True,
+    "effects": "high",  # jakość efektów tła: low / medium / high
     "autosave": True,
     "auto_update": True,
     "update_feed": UPDATE_FEED,
@@ -2062,6 +2075,16 @@ PERKS: tuple[Perk, ...] = (
 )
 PERK_BY_ID = {perk.id: perk for perk in PERKS}
 
+# glif okienka modalnego -> ikona z ui_gfx (nagłówek płyty)
+MODAL_ICONS = {
+    "★": "star",
+    "◆": "bank",
+    "▲": "bolt",
+    "✦": "star",
+    "⧉": "refresh",
+    "!": "info",
+}
+
 # ikona medalika w wierszu sklepu prestiżu
 PERK_ICONS = {
     "income": "coin",
@@ -2843,6 +2866,20 @@ def local_week(stamp: float | None = None) -> int:
     return moment.tm_year * 100 + int(time.strftime("%W", moment))
 
 
+def default_ui_scale(screen_height: int) -> int:
+    """Domyślna skala interfejsu dla wysokości ekranu.
+
+    Pełny układ potrzebuje ~1000 px wysokości: na laptopie 1366×768 przy 100%
+    moneta zostaje zmiażdżona przez grid. Świeży profil startuje więc od skali,
+    która się mieści, a gracz może ją zmienić w Ustawieniach.
+    """
+    if screen_height >= 900:
+        return 100
+    if screen_height >= 840:
+        return 90
+    return 80
+
+
 def ui_scale(settings: dict) -> float:
     """Skala interfejsu z ustawień (80-100%)."""
     try:
@@ -2871,11 +2908,6 @@ def mix(color_a: str, color_b: str, ratio: float) -> str:
 def lighten(color: str, amount: float) -> str:
     """Rozjaśnia kolor HEX o amount (0..1) - poświata i połysk."""
     return mix(color, "#ffffff", amount)
-
-
-# Gotowa paleta migotania gwiazd: 32 odcienie zamiast liczenia mix() dla
-# każdej gwiazdy w każdej klatce.
-STAR_FILLS = tuple(mix("#0e1728", "#dfe8ff", index / 31) for index in range(32))
 
 
 # ------------------------------------------------------------- koszty ---
@@ -4472,54 +4504,6 @@ class CoinButton(tk.Canvas):
         self._floats = alive
 
 
-# -------------------------------------------------------- pasek postepu ---
-
-
-class ProgressBar(tk.Canvas):
-    """Prosty pasek postepu rysowany na Canvasie."""
-
-    def __init__(self, parent: tk.Misc, height: int = 6, bg: str = PANEL, color: str = GOLD) -> None:
-        super().__init__(parent, height=height, bg=bg, highlightthickness=0, bd=0)
-        self._ratio = 0.0
-        self._color = color
-        self._height = height
-        self.bind("<Configure>", lambda _event: self._draw())
-
-    def set(self, ratio: float, color: str | None = None) -> None:
-        ratio = max(0.0, min(1.0, ratio))
-        changed = abs(ratio - self._ratio) > 0.0005
-        if color is not None and color != self._color:
-            self._color = color
-            changed = True
-        self._ratio = ratio
-        if changed:
-            self._draw()
-
-    def _draw(self) -> None:
-        """Zaokrąglony pasek: tor w kolorze linii, złote wypełnienie i połysk."""
-        self.delete("all")
-        width = self.winfo_width()
-        height = max(self.winfo_height(), self._height)
-        if width <= 1:
-            return
-        middle = height / 2
-        cap = height / 2
-        self.create_line(cap, middle, width - cap, middle, fill=LINE, width=height, capstyle="round")
-        filled = width * self._ratio
-        if filled <= 0:
-            return
-        if filled < height:
-            self.create_oval(cap - cap, 0, cap + cap, height, fill=self._color, outline="")
-            return
-        self.create_line(
-            cap, middle, filled - cap, middle, fill=self._color, width=height, capstyle="round"
-        )
-        self.create_line(
-            cap, middle - height * 0.22, filled - cap, middle - height * 0.22,
-            fill=lighten(self._color, 0.45), width=max(1, int(height * 0.28)), capstyle="round",
-        )
-
-
 # ------------------------------------------------------ przewijana lista ---
 
 
@@ -4716,26 +4700,6 @@ class GoldSlider(tk.Canvas):
         self._draw()
 
 
-class BadgePill(tk.Frame):
-    """Kolorowa plakietka odznaki (Owner / OG / Partner / Beta Tester)."""
-
-    def __init__(self, parent: tk.Misc, badge_id: str, bg: str = PANEL, compact: bool = False) -> None:
-        super().__init__(parent, bg=bg)
-        name, glyph, fill, color, edge = BADGES.get(
-            badge_id, (badge_id, "★", CHIP_BG, TEXT, LINE)
-        )
-        self.configure(highlightthickness=1, highlightbackground=edge, bd=0)
-        tk.Label(
-            self,
-            text=f"{glyph} {name}",
-            font=ui_font(7 if compact else 9, "bold"),
-            fg=color,
-            bg=fill,
-            padx=6 if compact else 9,
-            pady=1 if compact else 3,
-        ).pack()
-
-
 _SCROLL_BOUND = False
 
 
@@ -4841,48 +4805,6 @@ def upgrade_badge(upgrade: Upgrade) -> tuple[str, str]:
     return "◆", INFO
 
 
-class IconBadge(tk.Canvas):
-    """Mała ikonka ulepszenia rysowana na Canvasie (bez plików graficznych)."""
-
-    def __init__(self, parent: tk.Misc, size: int, glyph: str, color: str, bg: str) -> None:
-        super().__init__(parent, width=size, height=size, bg=bg, highlightthickness=0, bd=0)
-        self._size = size
-        self._glyph = glyph
-        self._color = color
-        self._bg = bg
-        self._draw()
-
-    def set_style(self, bg: str, color: str | None = None) -> None:
-        new_color = self._color if color is None else color
-        if bg == self._bg and new_color == self._color:
-            return
-        self._bg = bg
-        self._color = new_color
-        self._draw()
-
-    def _draw(self) -> None:
-        """Kolorowy medalik: delikatny gradient, jasny łuk i cień pod symbolem."""
-        size = self._size
-        self.configure(bg=self._bg)
-        self.delete("all")
-        pad = 2
-        self.create_oval(
-            pad, pad, size - pad, size - pad,
-            fill=mix(CHIP_BG, self._color, 0.12), outline=self._color, width=1,
-        )
-        self.create_arc(
-            pad + 2, pad + 2, size - pad - 2, size - pad - 2,
-            start=108, extent=104, style=tk.ARC,
-            outline=mix(self._color, "#ffffff", 0.45), width=1,
-        )
-        font = (FONT, max(8, int(size * 0.42)), "bold")
-        self.create_text(
-            size / 2 + 0.7, size / 2 + 1, text=self._glyph,
-            fill=mix(self._color, "#000000", 0.45), font=font,
-        )
-        self.create_text(size / 2, size / 2, text=self._glyph, fill=self._color, font=font)
-
-
 def rounded_rect(
     canvas: tk.Canvas,
     x1: float,
@@ -4901,306 +4823,265 @@ def rounded_rect(
     return canvas.create_polygon(points, smooth=True, **kwargs)
 
 
-class BuyButton(tk.Canvas):
-    """Kapsułkowy przycisk z ceną: podświetlenie, wciśnięcie i błysk po zakupie."""
-
-    HEIGHT = 42
-
-    def __init__(
-        self,
-        parent: tk.Misc,
-        text: str,
-        on_click: Callable[[], None],
-        bg: str = ROW_BG,
-    ) -> None:
-        super().__init__(
-            parent, width=104, height=self.HEIGHT, bg=bg, highlightthickness=0, bd=0,
-            cursor="hand2",
-        )
-        self._text = text
-        self._on_click = on_click
-        self._bg = bg
-        self._ready = False
-        self._hover = 0.0
-        self._hover_target = 0.0
-        self._press = 0.0
-        self._flash = 0.0
-        self._anim = animator_for(self)
-        self._key = f"button:{id(self)}"
-        self._font = tkfont.Font(
-            family=FONT, size=max(6, int(round(11 * UI_SCALE))), weight="bold"
-        )
-        self._width = 104
-
-        self.bind("<Button-1>", self._click)
-        self.bind("<Enter>", self._enter)
-        self.bind("<Leave>", self._leave)
-        self._apply_width()
-        self._draw()
-
-    # --- ustawienia ---
-
-    def set_text(self, text: str) -> None:
-        if text == self._text:
-            return
-        self._text = text
-        self._apply_width()
-        self._draw()
-
-    def set_ready(self, ready: bool) -> None:
-        if ready == self._ready:
-            return
-        self._ready = ready
-        if ready:
-            self._flash = 1.0
-            self._ensure()
-        self._draw()
-
-    def set_background(self, color: str) -> None:
-        if color == self._bg:
-            return
-        self._bg = color
-        self.configure(bg=color)
-        self._draw()
-
-    def _apply_width(self) -> None:
-        width = max(int(round(96 * UI_SCALE)), self._font.measure(self._text) + int(round(40 * UI_SCALE)))
-        if width == self._width:
-            return
-        self._width = width
-        self.configure(width=width, height=self.HEIGHT)
-
-    def apply_ui_scale(self) -> None:
-        """Przelicza font i szerokość przycisku po zmianie skali."""
-        self._font.configure(size=max(6, int(round(11 * UI_SCALE))))
-        self._width = 0
-        self._apply_width()
-        self._draw()
-
-    # --- zdarzenia ---
-
-    def _enter(self, _event: tk.Event | None = None) -> None:
-        self._hover_target = 1.0
-        self._ensure()
-
-    def _leave(self, _event: tk.Event | None = None) -> None:
-        self._hover_target = 0.0
-        self._press = 0.0
-        self._ensure()
-
-    def _click(self, _event: tk.Event | None = None) -> None:
-        self._press = 1.0
-        self._flash = 0.55
-        self._ensure()
-        self._on_click()
-
-    # --- animacja ---
-
-    def _ensure(self) -> None:
-        anim = self._anim
-        if anim is not None and self.winfo_exists():
-            anim.track(self._key, self._step, every_ms=FRAME_MS, owner=self, tag="button")
-
-    def _step(self, dt: float) -> bool:
-        """Wygaszenie podświetlenia, wciśnięcia i błysku; dt w sekundach."""
-        if not self.winfo_exists():
-            return False
-        changed = False
-        # prędkości z oryginału były „na klatkę 16 ms” — przeliczone na czas
-        for attr, target, speed in (
-            ("_hover", self._hover_target, 0.28),
-            ("_press", 0.0, 0.35),
-            ("_flash", 0.0, 0.09),
-        ):
-            value = getattr(self, attr)
-            if abs(value - target) < 0.01:
-                if value != target:
-                    setattr(self, attr, target)
-                    changed = True
-                continue
-            setattr(self, attr, value + (target - value) * (1.0 - (1.0 - speed) ** (dt / FRAME_S)))
-            changed = True
-        if changed:
-            self._draw()
-        return (
-            self._hover > 0.01
-            or self._press > 0.01
-            or self._flash > 0.01
-            or self._hover_target > 0.0
-        )
-
-    # --- rysowanie ---
-
-    def success(self) -> None:
-        """Animacja po udanym zakupie: jasny błysk i lekkie wciśnięcie."""
-        self._flash = 1.0
-        self._press = 0.35
-        self._ensure()
-
-    def _draw(self) -> None:
-        self.delete("all")
-        width = self._width
-        push = self._press * 1.2
-        x1, y1 = 3.0 + push, 3.0 + push
-        x2, y2 = width - 3.0 - push, self.HEIGHT - 3.0 - push
-        radius = (y2 - y1) / 2
-
-        if self._ready:
-            fill = mix(GOLD, "#ffffff", 0.18 * self._hover + 0.30 * self._flash)
-            if self._press:
-                fill = mix(fill, "#000000", 0.12 * self._press)
-            outline = mix(fill, "#ffffff", 0.35)
-            text_color = "#101828"
-        else:
-            fill = mix(CHIP_BG, "#33507f", 0.55 * self._hover)
-            outline = mix(LINE, "#3b4f7a", self._hover)
-            text_color = mix(MUTED, TEXT, self._hover)
-
-        if self._flash > 0.01 and self._ready:
-            rounded_rect(
-                self, x1 - 2, y1 - 2, x2 + 2, y2 + 2, radius + 2,
-                fill="", outline=mix(self._bg, GOLD_SOFT, self._flash), width=2,
-            )
-
-        rounded_rect(self, x1, y1, x2, y2, radius, fill=fill, outline=outline, width=1)
-        if self._ready:
-            # szkło: jasny łuk u góry i delikatne przyciemnienie u dołu kapsułki
-            self.create_arc(
-                x1 + radius * 0.30, y1 + 1.5, x2 - radius * 0.30, y1 + (y2 - y1) * 0.66,
-                start=16, extent=148, style=tk.ARC,
-                outline=mix(fill, "#ffffff", 0.55), width=1,
-            )
-            self.create_arc(
-                x1 + radius * 0.30, y1 + (y2 - y1) * 0.38, x2 - radius * 0.30, y2 - 1.5,
-                start=196, extent=148, style=tk.ARC,
-                outline=mix(fill, "#000000", 0.20), width=1,
-            )
-        else:
-            self.create_arc(
-                x1 + 6, y1 + 2, x2 - 6, y1 + (y2 - y1) * 0.58,
-                start=14, extent=152, style=tk.ARC,
-                outline=mix(fill, "#ffffff", 0.10), width=1,
-            )
-        self.create_text(
-            (x1 + x2) / 2, y1 + (y2 - y1) / 2 + 0.5,
-            text=self._text, font=self._font, fill=text_color,
-        )
-
-
 # ----------------------------------------------------------- aplikacja ---
 
 
-class GoldenCoin(tk.Canvas):
-    """Ulotna złota moneta na arenie — pojawia się na chwilę i znika."""
+class GoldenCoin(tk.Toplevel):
+    """Ulotna złota moneta — osobne, przezroczyste okno z grafiką Pillow.
+
+    Płótno Tk ma zawsze prostokątne, nieprzezroczyste tło, więc moneta na arenie
+    stała na widocznej kwadratowej płytce. Tutaj okno używa koloru-klucza
+    (na Windows ten kolor jest przezroczysty), a moneta z poświatą jest obrazkiem
+    RGBA, więc tło areny prześwituje dookoła krążka.
+    """
 
     SIZE = 62
+    STEPS = 190          # tyle pierścieni składa się na metaliczne cieniowanie
+    FRAMES = 18          # klatki obracającego się błysku
+    KEY = "#010205"      # kolor-klucz przezroczystości
 
     def __init__(self, parent: tk.Misc, command: Callable[[], None]) -> None:
-        super().__init__(
-            parent,
-            width=self.SIZE,
-            height=self.SIZE,
-            bg=PANEL,
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-        )
+        super().__init__(parent)
+        self._arena = parent
         self._command = command
         self._phase = 0.0
-        self._anim = animator_for(self)
+        self._frame = 0
+        self._shown = False
+        self._anim = animator_for(parent)
         self._key = f"golden:{id(self)}"
-        self._glint: int | None = None
-        self._draw()
-        self.bind("<Button-1>", lambda _event: self._command())
+        self._sprites: list[tk.PhotoImage] = []
+        self._item: int | None = None
+        self._keep: tk.PhotoImage | None = None
+        self.canvas: tk.Canvas | None = None
+        try:
+            self.overrideredirect(True)
+            self.configure(bg=self.KEY)
+            self.attributes("-transparentcolor", self.KEY)
+            self.attributes("-topmost", True)
+            # alfa psuje kolor-klucz (tło robi się czarne), więc okno startuje schowane
+            self.withdraw()
+            self.canvas = tk.Canvas(
+                self, width=self.SIZE, height=self.SIZE, bg=self.KEY,
+                highlightthickness=0, bd=0, cursor="hand2",
+            )
+            self.canvas.pack()
+        except tk.TclError:  # pragma: no cover - system bez przezroczystości
+            self.canvas = None
+        if self.canvas is not None:
+            self.canvas.bind("<Button-1>", lambda _event: self._command())
+        self._build_sprites()
 
-    def _draw(self) -> None:
-        """Mała złota moneta: gradient, rant, wytłoczona gwiazda i wirujący błysk."""
-        size = self.SIZE
-        self.delete("all")
-        cx = cy = size / 2
-        r = size * 0.335
-        pulse = 0.5 + 0.5 * math.sin(self._phase)
+    # --- grafika ---
 
-        for index, spread in enumerate((0.42, 0.26, 0.13)):
-            glow = r * (1.0 + spread + 0.05 * pulse)
-            self.create_oval(
-                cx - glow, cy - glow, cx + glow, cy + glow,
-                outline=mix(PANEL, GOLD, 0.10 + index * 0.08 + 0.10 * pulse), width=1,
+    def _build_sprites(self) -> None:
+        """Rysuje klatki monety raz, w powiększeniu, i zmniejsza je LANCZOS-em."""
+        mod = _pil_image()
+        if mod is None or self.canvas is None:
+            return
+        try:
+            from PIL import Image, ImageDraw, ImageFilter, ImageTk
+        except Exception:  # pragma: no cover - brak Pillow
+            return
+        scale = 3
+        for index in range(self.FRAMES):
+            phase = index / self.FRAMES * math.tau
+            big = self._coin_image(Image, ImageDraw, ImageFilter, scale, phase)
+            small = big.resize((self.SIZE, self.SIZE), Image.LANCZOS)
+            self._sprites.append(ImageTk.PhotoImage(small, master=self))
+
+    @staticmethod
+    def _ramp(value: float) -> tuple[int, int, int]:
+        """Kolor metalu: 0 = brzeg krążka, 1 = środek."""
+        stops = (
+            (0.00, (84, 58, 8)),
+            (0.08, (138, 96, 18)),
+            (0.22, (210, 154, 46)),
+            (0.38, (246, 196, 84)),
+            (0.55, (255, 222, 128)),
+            (0.72, (250, 208, 102)),
+            (0.88, (214, 162, 52)),
+            (1.00, (168, 120, 30)),
+        )
+        value = max(0.0, min(1.0, value))
+        for index in range(len(stops) - 1):
+            left, right = stops[index], stops[index + 1]
+            if left[0] <= value <= right[0]:
+                span = max(1e-6, right[0] - left[0])
+                ratio = (value - left[0]) / span
+                return (
+                    int(left[1][0] + (right[1][0] - left[1][0]) * ratio),
+                    int(left[1][1] + (right[1][1] - left[1][1]) * ratio),
+                    int(left[1][2] + (right[1][2] - left[1][2]) * ratio),
+                )
+        return stops[-1][1]
+
+    def _coin_image(self, Image, ImageDraw, ImageFilter, scale: int, phase: float):
+        """Krążek bez poświaty: okno keyuje tylko dokładny kolor tła.
+
+        Miękka poświata poza krążkiem dawała piksele o minimalnym kryciu, które
+        po złożeniu z kolorem-kluczem nie trafiały w niego dokładnie — i widać
+        było kwadrat. Tutaj wszystko poza krążkiem ma zerowe krycie, a krawędź
+        wygładza maska koła.
+        """
+        size = self.SIZE * scale
+        centre = size / 2.0
+        radius = size * 0.325
+
+        def disc(r: float, dx: float = 0.0, dy: float = 0.0):
+            return [centre + dx - r, centre + dy - r, centre + dx + r, centre + dy + r]
+
+        image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+
+        # metal: pierścienie od brzegu do środka, światło z lewej-góry
+        for step in range(self.STEPS, 0, -1):
+            t = step / self.STEPS
+            r = radius * t
+            depth = 1.0 - t
+            dx = -0.30 * radius * 0.26 * depth
+            dy = -0.34 * radius * 0.26 * depth
+            draw.ellipse(disc(r, dx, dy), fill=self._ramp(t) + (255,))
+
+        # refleks: rozjaśniona górna-lewa część krążka
+        sheen = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        ImageDraw.Draw(sheen).ellipse(
+            [centre - radius * 0.84, centre - radius * 0.94,
+             centre + radius * 0.26, centre - radius * 0.08],
+            fill=(255, 246, 208, 64),
+        )
+        sheen = sheen.filter(ImageFilter.GaussianBlur(radius * 0.18))
+        image.alpha_composite(sheen)
+
+        # rant i wytłoczony okrąg
+        draw.ellipse(disc(radius), outline=(64, 42, 4, 255), width=max(2, scale))
+        draw.ellipse(disc(radius * 0.955), outline=(255, 232, 158, 140),
+                     width=max(1, scale // 2))
+        draw.ellipse(disc(radius * 0.70), outline=(122, 84, 14, 190),
+                     width=max(1, scale // 2))
+        draw.ellipse(disc(radius * 0.665), outline=(255, 226, 148, 100),
+                     width=max(1, scale // 3))
+
+        # gwiazda: wytłoczona w metalu (cień w prawo-dół, światło w lewo-górę)
+        outer = radius * 0.46
+        inner = radius * 0.20
+        for offset, colour, shrink in (
+            (radius * 0.030, (92, 62, 8, 225), 1.0),
+            (-radius * 0.026, (255, 226, 152, 150), 1.0),
+            (0.0, (168, 116, 22, 255), 0.98),
+            (0.0, (206, 152, 44, 255), 0.82),
+            (-radius * 0.014, (232, 186, 96, 210), 0.62),
+        ):
+            draw.polygon(
+                star_points(centre + offset, centre + offset,
+                            outer * shrink, inner * shrink),
+                fill=colour,
             )
 
-        self.create_oval(
-            cx - r * 0.98, cy - r * 0.70, cx + r * 0.98, cy + r * 1.22,
-            fill=mix(PANEL, "#000000", 0.55), outline="",
-        )
-        for index in range(12):
-            step = index / 11
-            radius = r * (1.0 - 0.62 * step)
-            ox = cx - r * 0.07 * step
-            oy = cy - r * 0.11 * step
-            if step < 0.5:
-                color = mix("#8a6a10", "#f5c542", 0.35 + (step / 0.5) * 0.65)
+        # błysk: czteroramienna iskra krążąca po monecie
+        gx = centre + math.cos(phase) * radius * 0.52
+        gy = centre + math.sin(phase) * radius * 0.52
+        glint = radius * 0.17 * (0.75 + 0.25 * math.sin(phase * 2.0))
+        draw.polygon(star_points(gx, gy, glint, glint * 0.20, 4),
+                     fill=(255, 250, 232, 235))
+        draw.ellipse([gx - glint * 0.22, gy - glint * 0.22,
+                      gx + glint * 0.22, gy + glint * 0.22],
+                     fill=(255, 255, 250, 240))
+
+        # drugi, słabszy błysk: moneta wygląda na wypukłą
+        gx2 = centre - math.cos(phase + 1.1) * radius * 0.60
+        gy2 = centre - math.sin(phase + 1.1) * radius * 0.60
+        draw.polygon(star_points(gx2, gy2, radius * 0.075, radius * 0.014, 4),
+                     fill=(255, 244, 214, 120))
+
+        # krawędź: maska koła z miękkim brzegiem, poza nią zerowe krycie
+        mask = Image.new("L", (size, size), 0)
+        ImageDraw.Draw(mask).ellipse(disc(radius), fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(max(0.5, scale * 0.5)))
+        flat = Image.new("RGBA", (size, size), (74, 50, 10, 255))
+        flat.alpha_composite(image)
+        flat.putalpha(mask)
+        return flat
+
+    # --- pozycja ---
+
+    def place(self, **kwargs) -> None:  # type: ignore[override]
+        """Pozycja areny -> pozycja na ekranie (okno jest samodzielne)."""
+        try:
+            x = int(kwargs.get("x", 0) or 0)
+            y = int(kwargs.get("y", 0) or 0)
+        except (TypeError, ValueError):
+            x = y = 0
+        try:
+            screen_x = self._arena.winfo_rootx() + x
+            screen_y = self._arena.winfo_rooty() + y
+            self.geometry(f"{self.SIZE}x{self.SIZE}+{screen_x}+{screen_y}")
+        except tk.TclError:
+            return
+        self._shown = True
+        try:
+            # kolory tła mogły zostać nadpisane przez temat areny — przywracamy
+            # kolor-klucz tuż przed pokazaniem okna
+            self.configure(bg=self.KEY)
+            if self.canvas is not None:
+                self.canvas.configure(bg=self.KEY)
+            self.attributes("-transparentcolor", self.KEY)
+            self.deiconify()
+            self.lift()
+        except tk.TclError:  # pragma: no cover
+            pass
+
+    def place_forget(self) -> None:  # type: ignore[override]
+        self._shown = False
+        try:
+            self.withdraw()
+        except tk.TclError:  # pragma: no cover
+            pass
+
+    # --- animacja ---
+
+    def _paint(self) -> None:
+        if self.canvas is None or not self._sprites:
+            return
+        photo = self._sprites[self._frame % len(self._sprites)]
+        try:
+            if self._item is None:
+                self._item = self.canvas.create_image(0, 0, image=photo, anchor="nw")
             else:
-                color = mix("#f5c542", "#fff3c4", ((step - 0.5) / 0.5) * 0.9)
-            self.create_oval(ox - radius, oy - radius, ox + radius, oy + radius, fill=color, outline="")
-
-        self.create_oval(cx - r, cy - r, cx + r, cy + r, outline="#b8860b", width=2)
-        self.create_oval(
-            cx - r * 0.70, cy - r * 0.70, cx + r * 0.70, cy + r * 0.70,
-            outline=mix("#b8860b", "#ffefb0", 0.35), width=1,
-        )
-        star = star_points(cx, cy, r * 0.46, r * 0.19)
-        self.create_polygon([value + 1.2 for value in star], fill="#8a6a10", outline="")
-        self.create_polygon(star, fill="#a8750a", outline="")
-        self.create_oval(
-            cx - r * 0.26, cy - r * 0.42, cx - r * 0.06, cy - r * 0.22,
-            fill="#e8c46a", outline="",
-        )
-
-        self._glint = self.create_polygon(
-            self._glint_points(), fill="#fff6d0", outline=""
-        )
-
-    def _glint_points(self) -> list[float]:
-        """Punkty wirującego błysku — liczone co klatkę, bez rysowania monety."""
-        r = self.SIZE * 0.335
-        cx = cy = self.SIZE / 2
-        angle = self._phase * 0.9
-        glint_x = cx + math.cos(angle) * r * 0.80
-        glint_y = cy + math.sin(angle) * r * 0.80
-        glint = 3.2 + 1.6 * (0.5 + 0.5 * math.sin(self._phase))
-        return star_points(glint_x, glint_y, glint, glint * 0.25, 4)
+                self.canvas.itemconfigure(self._item, image=photo)
+        except tk.TclError:  # pragma: no cover
+            return
+        self._keep = photo
 
     def start(self) -> None:
-        """Początek życia: czysty canvas, świeży rysunek, jeden wpis w zegarze."""
+        """Początek życia: świeży rysunek i jeden wpis w zegarze."""
         self.stop()
-        anim = self._anim
-        if anim is None or not self.winfo_exists():
+        if self.canvas is None or not self.winfo_exists():
             return
         self._phase = 0.0
-        self._draw()
+        self._frame = 0
+        self._paint()
+        anim = self._anim
+        if anim is None:
+            return
         anim.track(self._key, self._step, every_ms=33, owner=self, tag="golden")
 
     def _step(self, dt: float) -> bool:
         if not self.winfo_exists():
             return False
-        # 30 fps: przesuwamy tylko błysk (jedno coords), moneta rysowana raz
-        self._phase += 0.138 * min(3.0, max(0.2, dt / 0.033))
-        try:
-            if self._glint is None:
-                self._draw()
-            else:
-                self.coords(self._glint, *self._glint_points())
-        except tk.TclError:
-            return False
+        self._phase += 0.16 * min(3.0, max(0.2, dt / 0.033))
+        self._frame = int(self._phase * 6.0) % max(1, len(self._sprites))
+        self._paint()
         return True
 
     def stop(self) -> None:
         """Koniec życia: wpis w zegarze znika, po monecie nie zostaje nic."""
         if self._anim is not None:
             self._anim.stop(self._key)
-        self._glint = None
+        self._item = None
+        self._keep = None
         try:
-            self.delete("all")
+            if self.canvas is not None:
+                self.canvas.delete("all")
         except tk.TclError:  # pragma: no cover - okno już zamknięte
             pass
 
@@ -5296,9 +5177,10 @@ class ToggleSwitch(tk.Canvas):
         left = px(12)
         right = px(12 + 24)
         pos = max(0.0, min(1.0, self._pos))
-        track = mix("#243250", GOLD, pos)
+        # te same kolory co chipy i karty: wyłączony = szklany tor, włączony = złoto
+        track = mix(mix(CHIP_BG, LINE, 0.60), GOLD, pos)
         if self._hover:
-            track = lighten(track, 0.10)
+            track = lighten(track, 0.08)
         if pos > 0.03:
             self.create_line(
                 left, middle, right, middle,
@@ -5314,19 +5196,19 @@ class ToggleSwitch(tk.Canvas):
         knob = left + (right - left) * pos
         self.create_oval(
             knob - px(9), middle - px(7), knob + px(9), middle + px(11),
-            fill="#05080f", outline="",
+            fill=mix(PANEL, "#000000", 0.55), outline="",
         )
         self.create_oval(
             knob - px(9), middle - px(10), knob + px(9), middle + px(8),
-            fill=mix("#8b96bb", "#eef4ff", pos), outline="",
+            fill=mix(mix(MUTED, "#ffffff", 0.25), "#ffffff", pos * 0.75), outline="",
         )
         self.create_oval(
             knob - px(9), middle - px(10), knob + px(9), middle + px(8),
-            outline=mix("#5c6784", GOLD, pos), width=1,
+            outline=mix(LINE, GOLD, pos), width=1,
         )
         self.create_oval(
             knob - px(5), middle - px(7), knob + px(2), middle - px(2),
-            fill=mix("#c9d4ee", "#ffffff", pos), outline="",
+            fill=mix(mix(MUTED, "#ffffff", 0.55), "#ffffff", pos), outline="",
         )
 
 
@@ -5442,12 +5324,14 @@ class CelebrationStage:
         if overlay is None or self.canvas is None:
             return False
         try:
-            width = max(240, self.root.winfo_width())
-            height = max(240, self.root.winfo_height())
+            # scena zajmuje caly ekran, nie tylko okno gry: okno moglo wlasnie
+            # sie przebudowac i miec jeszcze stary, mniejszy rozmiar
+            width = max(320, self.root.winfo_screenwidth())
+            height = max(240, self.root.winfo_screenheight())
             self.size = (width, height)
-            overlay.geometry(
-                f"{width}x{height}+{self.root.winfo_rootx()}+{self.root.winfo_rooty()}"
-            )
+            overlay.geometry(f"{width}x{height}+0+0")
+            if self.canvas is not None:
+                self.canvas.configure(width=width, height=height)
         except tk.TclError:  # pragma: no cover - okno zniknęło
             return False
         return True
@@ -5458,6 +5342,9 @@ class CelebrationStage:
         if overlay is None:
             return
         try:
+            # topmost tylko na czas efektu: stale „na wierzchu” nakładka nad
+            # całym ekranem przeszkadzała przełączaniu aplikacji (ALT+TAB)
+            overlay.attributes("-topmost", True)
             overlay.lift()
             overlay.attributes("-alpha", 1.0)
         except tk.TclError:  # pragma: no cover
@@ -5470,6 +5357,8 @@ class CelebrationStage:
         try:
             # alfa 0: okno znika z ekranu w ~1 ms i nie łapie kliknięć
             self.overlay.attributes("-alpha", 0.0)
+            # i przestaje być „na wierzchu”, żeby nie zasłaniać innych aplikacji
+            self.overlay.attributes("-topmost", False)
         except tk.TclError:  # pragma: no cover
             pass
         canvas = self.canvas
@@ -5785,6 +5674,11 @@ class ClickerApp:
             pass
         apply_font_family(root)
         self.state = load_state()
+        if not SAVE_FILE.exists():
+            # pierwszy start na małym ekranie: nie pokazuj zmiażdżonego układu
+            self.state.settings["ui_scale"] = default_ui_scale(
+                self.root.winfo_screenheight()
+            )
         global UI_SCALE
         UI_SCALE = ui_scale(self.state.settings)
         set_timer_resolution(True)
@@ -5797,7 +5691,7 @@ class ClickerApp:
         self.buy_mode: int | None = 1
         self.tabs: dict[str, tk.Frame] = {}
         self.tab_buttons: dict[str, TabButton] = {}
-        ui_rows.setup(fmt, loc, tr, family=FONT, mono=FONT_MONO)
+        ui_rows.setup(fmt, loc, tr, family=FONT, mono=FONT_MONO, display=FONT_DISPLAY)
         ui_rows.set_scale(UI_SCALE)
         ui_gfx.bind(root)
         self.stat_cards: dict[str, StatCard] = {}
@@ -5810,15 +5704,16 @@ class ClickerApp:
         self._goal_tab = "upgrades"
         self._goal_at = 0.0
         self._celebration: WorldCelebration | None = None
+        # osobna nakładka na cinematic (odkrycie / podróż) — nie koliduje
+        # z efektem osiągnięć, który korzysta z puli `_celebration_stage`
+        self._cinematic: ui_cinematic._Shot | None = None
+        self._cinematic_stage: CelebrationStage | None = None
+        self._cinematic_timer: str | None = None
         self._space_held = False
         self._palette_id: str | None = None
         self._panel_frames: list[int] = []
-        self._title_art: tk.PhotoImage | None = None
         self._banner_item: int | None = None
         self._banner_art: tk.PhotoImage | None = None
-        self._logo_art: tk.PhotoImage | None = None
-        self._header_chips: dict[str, dict] = {}
-        self._header_font: tkfont.Font | None = None
         self._background_art: tk.PhotoImage | None = None
         self._bg_world: str | None = None
         self._bg_old: int | None = None
@@ -5826,8 +5721,6 @@ class ClickerApp:
         self._bg_drift = 0.0
         self._shown_coins = self.state.coins
         self._star_phase = 0.0
-        # [id elementu, faza, prędkość, ostatni indeks palety]
-        self._stars: list[list] = []
         self._refresh_job: str | None = None
         self._underline_target: tuple[float, float] = (0.0, 0.0)
         self.update_card: ui_rows.SettingsCard | None = None
@@ -5958,7 +5851,13 @@ class ClickerApp:
         """
         anim = self.animator
         anim.track("game", self._tick_step, every_ms=TICK_MS, owner=self.root, tag="app")
-        anim.track("scene", self._scene_step, every_ms=33, owner=self.root, tag="app")
+        anim.track(
+            "scene",
+            self._scene_step,
+            every_ms=EFFECT_QUALITY[self._effect_quality()][1],
+            owner=self.root,
+            tag="app",
+        )
         anim.track("avatar", self._avatar_step, every_ms=150, owner=self.root, tag="app")
 
     # --- dochód offline ---
@@ -6533,60 +6432,85 @@ class ClickerApp:
         if self._modal is not None:
             return
 
+        # przyciemniona migawka gry zamiast czarnego prostokąta: okno nie może
+        # znikać pod dialogiem, a Tk nie ma przezroczystych widgetów
+        shot = self._dim_snapshot()
         overlay = tk.Frame(self.root, bg=BG)
         overlay.place(x=0, y=0, relwidth=1, relheight=1)
         overlay.lift()
         overlay.bind("<Button-1>", lambda _event: "break")
+        if shot is not None:
+            dim = tk.Canvas(overlay, bg=BG, highlightthickness=0, bd=0)
+            dim.place(x=0, y=0, relwidth=1, relheight=1)
+            dim.create_image(0, 0, image=shot, anchor="nw")
+            dim.image = shot  # type: ignore[attr-defined]  # referencja dla Tk
         self._modal = overlay
 
-        card = tk.Frame(overlay, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
-        card.place(relx=0.5, rely=0.5, anchor="center")
-        tk.Frame(card, bg=accent, height=3).pack(fill="x")
-
-        body = tk.Frame(card, bg=PANEL)
-        body.pack(padx=36, pady=(22, 24))
-
-        IconBadge(body, 46, glyph, accent, PANEL).pack()
-        tk.Label(
-            body, text=title, font=ui_font(16, "bold"), fg=TEXT, bg=PANEL
-        ).pack(pady=(10, 4))
-        tk.Label(
-            body,
-            text=headline,
-            font=ui_font(11),
-            fg=TEXT_DIM,
-            bg=PANEL,
-            wraplength=340,
-            justify="center",
-        ).pack()
+        # ta sama płyta co okna dialogowe: nagłówek, nota i pigułki zamiast ramek Tk
+        panel = ui_rows.DialogPanel(
+            overlay,
+            title,
+            headline,
+            MODAL_ICONS.get(glyph, "info"),
+            width=430,
+            accent=accent,
+        )
+        panel.place(relx=0.5, rely=0.5, anchor="center")
+        body = panel.body
+        inner = max(
+            round(240 * UI_SCALE),
+            round(430 * UI_SCALE) - 2 * round(ui_rows.DialogPanel.PAD * UI_SCALE),
+        )
         if amount:
             tk.Label(
-                body, text=amount, font=ui_font(24, "bold"), fg=GOLD, bg=PANEL
-            ).pack(pady=(4, 0))
+                body, text=amount, font=ui_mono(23, "bold"), fg=GOLD,
+                justify="left", anchor="w",
+            ).pack(fill="x", pady=(0, 8))
         if note:
             tk.Label(
-                body,
-                text=note,
-                font=ui_font(9),
-                fg=MUTED,
-                bg=PANEL,
-                wraplength=340,
-                justify="center",
-            ).pack(pady=(0 if amount else 6, 0))
+                body, text=note, font=ui_font(9), fg=MUTED, justify="left",
+                wraplength=inner, anchor="w",
+            ).pack(fill="x", pady=(0, 8))
 
-        row = tk.Frame(body, bg=PANEL)
-        row.pack(pady=(20, 0))
+        row = tk.Frame(body)
+        row.pack(pady=(10, 0))
         for label, primary, action in buttons:
-            button = BuyButton(row, label, action, bg=PANEL)
-            button.pack(side="left", padx=6)
-            if primary:
-                button.set_ready(True)
+            button = self._button(row, label, action, fg=GOLD if primary else MUTED)
+            button.pack(side="left", padx=5)
+        overlay.update_idletasks()
+        panel.fit()
 
         # Enter tylko przy okienku z jednym przyciskiem („Odbierz”, „OK”). Przy wyborze
         # typu „Wczytaj / Zostaw mój” albo „Wyzeruj postęp” Enter nie może zdecydować za gracza.
         self.root.unbind("<Return>")
         if len(buttons) == 1:
             self.root.bind("<Return>", lambda _event: buttons[0][2]())
+
+    def _dim_snapshot(self) -> tk.PhotoImage | None:
+        """Przyciemniona migawka okna jako tło dialogu (jedno zrzucenie ekranu).
+
+        Kosztuje kilkadziesiąt milisekund, ale dzieje się tylko przy otwarciu
+        okna, a gra pozostaje widoczna za dialogiem zamiast ginąć na czarno.
+        """
+        try:
+            from PIL import ImageEnhance, ImageGrab, ImageTk
+        except ImportError:  # pragma: no cover - bez Pillowa nie ma zrzutu
+            return None
+        try:
+            width = self.root.winfo_width()
+            height = self.root.winfo_height()
+            if width < 200 or height < 200:
+                return None
+            x = self.root.winfo_rootx()
+            y = self.root.winfo_rooty()
+            image = ImageGrab.grab(
+                bbox=(x, y, x + width, y + height), all_screens=True
+            )
+            image = ImageEnhance.Brightness(image).enhance(0.42)
+            return ImageTk.PhotoImage(image)
+        except (OSError, RuntimeError, ValueError, tk.TclError):
+            # zrzut niedostępny (np. zdalny pulpit) — dialog wróci do ciemnego tła
+            return None
 
     def _ask(
         self,
@@ -6823,8 +6747,8 @@ class ClickerApp:
                 0, 0, image=self._background_art, anchor="center"
             )
 
-        self._draw_header()
-        self._draw_footer()
+        self._build_top_bar()
+        self._build_status_strip()
 
         self._build_arena()
         self._build_shop()
@@ -6832,7 +6756,32 @@ class ClickerApp:
         self.root.minsize(880, 700)
         self.root.update_idletasks()
         self._layout()
-        self.root.bind("<Configure>", self._layout)
+        self._layout_job = None
+        self.root.bind("<Configure>", self._on_configure)
+
+    def _on_configure(self, event: tk.Event) -> None:
+        """Zmiana rozmiaru okna: jedno przeliczenie na całą serię zdarzeń.
+
+        Przeciąganie krawędzi generuje kilkadziesiąt <Configure> na sekundę,
+        a każde przeliczenie rysuje płytę areny z rozmyciem, buduje gradient
+        baneru i przemalowuje tło każdego widgetu areny. Zbieranie zdarzeń
+        i jedno przeliczenie po ustabilizowaniu rozmiaru usuwa ten narzut.
+        """
+        if event.widget is not self.root:
+            return
+        if self._layout_job is not None:
+            try:
+                self.root.after_cancel(self._layout_job)
+            except (tk.TclError, ValueError):  # pragma: no cover
+                pass
+        try:
+            self._layout_job = self.root.after(60, self._run_layout)
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            self._layout_job = None
+
+    def _run_layout(self) -> None:
+        self._layout_job = None
+        self._layout()
 
     def _window_size(self) -> tuple[int, int]:
         """Okno dopasowane do ekranu — skala GUI nie zmienia rozmiaru okna."""
@@ -6905,6 +6854,8 @@ class ClickerApp:
         overhead = px(556) - (px(120) - banner_h)
         coin_side = max(px(88), min(px(264), arena_w - px(34), panel_h - overhead))
         self.coin.resize(coin_side)
+        # rozmiar monety to tylko szacunek: po ułożeniu panelu mierzymy prawdziwe
+        # zapotrzebowanie areny i dociągamy monetę (patrz _fit_arena)
 
         self._arena.place(x=content_x, y=panel_top, width=arena_w, height=panel_h)
         self._shop.place(
@@ -6916,19 +6867,12 @@ class ClickerApp:
         self._draw_panel_frame(0, content_x, panel_top, arena_w, panel_h, edge=False)
         self._draw_panel_frame(1, content_x + arena_w + px(32), panel_top, shop_w, panel_h)
 
-        if self._logo_item is not None:
-            self.backdrop.coords(self._logo_item, content_x + px(18), px(6))
-        self.backdrop.coords(self._title_item, content_x + px(96), px(6))
-        self.backdrop.coords(self._subtitle_item, content_x + px(138), px(76))
-        self.backdrop.coords(self._chip_text, content_x + content_w - px(24), px(48))
-        self.backdrop.coords(
-            self._header_line, content_x, px(112), content_x + content_w, px(112)
-        )
-        self.backdrop.coords(self._footer_left, content_x + px(24), height - px(16))
-        self.backdrop.coords(self._footer_right, content_x + content_w - px(24), height - px(16))
+        # nagłówek i stopka to prerenderowane płyty z `ui_rows`, nie elementy luzem
+        self.top_bar.layout(content_x, content_w)
+        self.status_strip.layout(content_x, height, content_w)
+        self._fit_arena(panel_h)
 
-        self._create_stars(width)
-        self._position_chip()
+        self._create_dust(width)
         current = getattr(self, "_current_tab", None)
         if current is not None:
             self._move_underline(current)
@@ -6944,14 +6888,27 @@ class ClickerApp:
         self._banner_geom = (width, height)
         canvas.delete("banner_bg")
         top = mix(BG, "#0d1930", 0.55)
-        # gradient jako jedna bitmapa: unosząca się planeta odrysowuje baner 30
-        # razy na sekundę i wcześniej przerysowywała za każdym razem ~120 linii
-        gradient = tk.PhotoImage(width=width, height=height)
-        for row in range(height):
-            ratio = row / max(1, height - 1)
-            gradient.put(mix(top, BG, 0.15 + 0.85 * ratio), to=(0, row, width, row + 1))
-        self._banner_gradient = gradient
-        canvas.create_image(0, 0, image=gradient, anchor="nw", tags="banner_bg")
+        radius = max(6, round(14 * UI_SCALE))
+        # zaokrąglona płyta zamiast prostokątnego gradientu: rogi baneru muszą
+        # czytać się jak reszta paneli, a nie wystawać kwadratem na tło areny
+        plate_art = ui_gfx.plate(
+            width, height, radius, top, BG, mix(LINE, GOLD, 0.35),
+            light=0.08, glow_alpha=0, glow_blur=1,
+        )
+        if plate_art is not None:
+            self._banner_gradient = plate_art
+            canvas.create_image(0, 0, image=plate_art, anchor="nw", tags="banner_bg")
+        else:
+            # bez Pillowa zostaje gradient jako jedna bitmapa: unosząca się
+            # planeta odrysowuje baner 30 razy na sekundę
+            gradient = tk.PhotoImage(width=width, height=height)
+            for row in range(height):
+                ratio = row / max(1, height - 1)
+                gradient.put(
+                    mix(top, BG, 0.15 + 0.85 * ratio), to=(0, row, width, row + 1)
+                )
+            self._banner_gradient = gradient
+            canvas.create_image(0, 0, image=gradient, anchor="nw", tags="banner_bg")
         rng = random.Random(7)
         for _ in range(30):
             x = rng.uniform(4, width - 4)
@@ -6963,7 +6920,7 @@ class ClickerApp:
                 outline="", tags="banner_bg",
             )
         canvas.create_line(
-            0, height - 1, width, height - 1,
+            radius, height - 1, width - radius, height - 1,
             fill=mix(LINE, GOLD, 0.35), tags="banner_bg",
         )
         canvas.tag_lower("banner_bg")
@@ -7061,15 +7018,10 @@ class ClickerApp:
             return
         if height <= 8:
             return
-        # baner ma własną grafikę, chipy mają własne szkło, przyciski własny styl
+        # baner ma własną grafikę, przyciski własny styl; reszta dostaje kolor płyty
         keep = {
-            widget
-            for widget in (
-                getattr(self, "world_banner", None),
-                getattr(self, "world_mult_label", None),
-                getattr(self, "guide_frame", None),
-                getattr(self, "goal_frame", None),
-            )
+            widget for widget in (getattr(self, "world_banner", None),
+                                  getattr(self, "golden_coin", None))
             if widget is not None
         }
 
@@ -7078,6 +7030,10 @@ class ClickerApp:
         def walk(widget: tk.Misc, offset_x: int, offset_y: int) -> None:
             for child in widget.winfo_children():
                 if child in keep or child.winfo_class() in ("Button", "TButton"):
+                    continue
+                if child.winfo_class() == "Toplevel":
+                    # okno monety ma kolor-klucz przezroczystości; tło z płyty
+                    # zamieniłoby je w widoczny kwadrat
                     continue
                 try:
                     left_x = offset_x + child.winfo_x()
@@ -7102,6 +7058,35 @@ class ClickerApp:
                 child._arena_tint = color
 
         walk(arena, 0, 0)
+
+    def _fit_arena(self, limit: int = 0) -> None:
+        """Dopasowuje monetę do realnej wysokości areny.
+
+        Wcześniej rozmiar monety wynikał z założenia, że reszta panelu zajmuje
+        ~556 px. Gdy podpowiedzi, pasek zapisu konta albo karta celu zajmowały
+        więcej (np. przy dłuższych nazwach albo w trybie Galaxy), siatka Tk
+        ściskała wiersz z wagą — czyli monetę — aż do niewidocznego paska.
+        Tutaj mierzymy prawdziwe zapotrzebowanie areny i dobieramy monetę do
+        wolnego miejsca: rośnie, gdy podpowiedzi znikną, i maleje, gdy wrócą.
+        """
+        arena = getattr(self, "_arena", None)
+        coin = getattr(self, "coin", None)
+        if arena is None or coin is None:
+            return
+        try:
+            arena.update_idletasks()
+            limit = limit or arena.winfo_height()
+            side = int(str(coin.cget("width")) or 0) or coin.winfo_width()
+            if limit <= 1 or side <= 0:
+                return
+            others = max(0, arena.winfo_reqheight() - side)
+            top = min(round(264 * UI_SCALE), arena.winfo_width() - round(34 * UI_SCALE))
+            target = max(round(88 * UI_SCALE), min(top, limit - others - 2))
+            if abs(target - side) > 1:
+                coin.resize(target)
+                arena.update_idletasks()
+        except (tk.TclError, ValueError):  # pragma: no cover - okno zamknięte
+            return
 
     def _bg_origin(self) -> tuple[float, float]:
         """Tapeta wyrównana do lewego-dolnego rogu: przy węższym oknie ucinamy
@@ -7218,86 +7203,56 @@ class ClickerApp:
         self.root.after(200, self._layout)
         return "break"
 
-    def _draw_header(self) -> None:
-        self._logo_art = scaled_image("logo.png", width=max(1, round(96 * UI_SCALE)))
-        self._logo_item = None
-        if self._logo_art is not None:
-            self._logo_item = self.backdrop.create_image(
-                16, 8, image=self._logo_art, anchor="nw", tags="ui"
-            )
-
-        # tytuł jako złoty wordmark (gradient + poświata); zwykły tekst tylko w razie braku pliku
-        self._title_art = scaled_image("wordmark.png", width=max(1, round(320 * UI_SCALE)))
-        self._title_item = None
-        if self._title_art is not None:
-            self._title_item = self.backdrop.create_image(
-                96, 6, image=self._title_art, anchor="nw", tags="ui"
-            )
-        else:
-            self._title_item = self.backdrop.create_text(
-                96, 10, text="Aurumfall", anchor="nw", font=ui_display(30, "bold"),
-                fill=GOLD_SOFT, tags="ui",
-            )
-        self._subtitle_item = self.backdrop.create_text(
-            138, 76,
-            text=tr(
+    def _build_top_bar(self) -> None:
+        """Górny pasek: logo, wordmark, opis, plakietki i mnożnik na jednej płycie."""
+        self.top_bar = ui_rows.TopBar(
+            self.backdrop,
+            loader=lambda name, width: scaled_image(name, width=max(1, width)),
+            subtitle=tr(
                 "Klikaj monetę, kupuj ulepszenia i podróżuj przez kolejne światy.",
                 "Click the coin, buy upgrades and travel through the next worlds.",
             ),
-            anchor="nw", font=ui_font(10), fill=MUTED, tags="ui",
+            chips=[
+                ("tiktok", "TikTok", "tiktok.png", self._open_tiktok),
+                ("discord", "Discord", "discord.png", self._open_discord),
+            ],
         )
+        self.top_bar.set_multiplier(tr("mnożnik ×1", "multiplier ×1"))
 
-        self._chip_bg = self.backdrop.create_image(0, 0, anchor="nw", tags="ui")
-        self._chip_art: tk.PhotoImage | None = None
-        self._chip_size: tuple[int, int] | None = None
-        self._chip_text = self.backdrop.create_text(
-            0, 48, text="", anchor="e", font=ui_font(10, "bold"), fill=GOLD_SOFT, tags="ui"
-        )
-        self._header_line = self.backdrop.create_line(0, 112, 0, 112, fill=LINE, tags="ui")
-
-        self._build_header_chips()
-
-    def _draw_footer(self) -> None:
-        self._footer_left = self.backdrop.create_text(
-            24, 0, text="", anchor="w", font=ui_font(9), fill=MUTED, tags="ui"
-        )
-        self._footer_right = self.backdrop.create_text(
-            0, 0,
-            text=tr(
+    def _build_status_strip(self) -> None:
+        """Dolny pasek: statystyki gry i wersja na cienkiej, zaokrąglonej płycie."""
+        self.status_strip = ui_rows.StatusStrip(
+            self.backdrop,
+            right=tr(
                 f"Aurumfall {GAME_VERSION} · Tkinter · spacja = klik · F11 = pełny ekran",
                 f"Aurumfall {GAME_VERSION} · Tkinter · space = click · R = frenzy · F11 = fullscreen",
             ),
-            anchor="e", font=ui_font(9), fill="#5c6784", tags="ui",
         )
 
-    def _create_stars(self, width: int) -> None:
-        # zmiana rozmiaru okna nie może kasować i tworzyć 70 elementów na każdą
+    def _create_dust(self, width: int) -> None:
+        """Drobny pył kosmiczny między panelami: wolno unosi się, daje głębię.
+
+        Warstwa migoczących gwiazd powstała wtedy, gdy górna krawędź okna była
+        pusta — gwiazdy leżały w pasie 4–106 px. Górny pasek zakrył ten pas,
+        więc animacja liczyła piksele, których nikt nie widzi. Tapeta ma własne
+        gwiazdy, a tutaj zostaje tylko to, co naprawdę leży na widocznym tle.
+        """
+        # zmiana rozmiaru okna nie może kasować i tworzyć punktów na każdą
         # klatkę przeciągania — robimy to tylko, gdy geometria naprawdę się zmieniła
         height = self.root.winfo_height() or WINDOW_H
-        if self._stars and getattr(self, "_star_geom", None) == (width, height):
+        geometry = (width, height, self._effect_quality())
+        if getattr(self, "_dust", None) and getattr(self, "_dust_geom", None) == geometry:
             self.backdrop.tag_raise("ui")
             return
-        self._star_geom = (width, height)
-        for entry in self._stars:
-            self.backdrop.delete(entry[0])
-        self._stars = []
-        for _ in range(max(36, width // 30)):
-            x = random.uniform(8, max(9, width - 8))
-            y = random.uniform(4, 106)
-            radius = random.choice((1, 1, 1, 2))
-            item = self.backdrop.create_oval(
-                x - radius, y - radius, x + radius, y + radius, fill="#0e1728", outline=""
-            )
-            self._stars.append(
-                [item, random.uniform(0.0, 6.28), random.uniform(0.5, 1.4), -1]
-            )
-        # drobny pył kosmiczny: wolno unosi się w górę, nadaje głębię
+        self._dust_geom = geometry
         for item, *_rest in getattr(self, "_dust", []):
             self.backdrop.delete(item)
         self._dust = []
-        for _ in range(10):
+        top = round(120 * UI_SCALE)
+        dust_count = EFFECT_QUALITY[self._effect_quality()][0]
+        for _ in range(dust_count):
             x = random.uniform(6, max(7, width - 6))
-            y = random.uniform(120, max(130, height - 16))
+            y = random.uniform(top, max(top + 10, height - 16))
             radius = random.choice((1, 1, 2))
             item = self.backdrop.create_oval(
                 x - radius, y - radius, x + radius, y + radius,
@@ -7309,7 +7264,7 @@ class ClickerApp:
         self.backdrop.tag_raise("ui")
 
     def _scene_step(self, dt: float) -> bool:
-        """Tło sceny: gwiazdy, pył, paralaksa i unosząca się planeta (30 Hz)."""
+        """Tło sceny: pył, paralaksa tapety i unosząca się planeta (30 Hz)."""
         if not self.root.winfo_exists():
             return False
         dt = min(0.12, max(0.005, dt))
@@ -7320,26 +7275,9 @@ class ClickerApp:
             self._star_phase += dt
             self._drift_background(tick)
             self._float_banner_planet()
-            palette = STAR_FILLS
-            last_index = len(palette) - 1
-            # Migotanie i pył zmieniają wiele punktów naraz, co w Tk wymusza
-            # odświeżenie całego płótna. Cykl gwiazdy trwa sekundy, więc 15 Hz
-            # wygląda identycznie jak 30 Hz, a kosztuje połowę.
-            # migotanie: co klatkę połowa gwiazd (każda i tak zmienia barwę
-            # 15 razy na sekundę), więc jedna klatka nie odrysowuje 30 punktów
-            for entry in self._stars[tick % 2::2]:
-                glow = 0.15 + 0.75 * (
-                    0.5 + 0.5 * math.sin(self._star_phase * entry[2] + entry[1])
-                )
-                index = int(glow * last_index)
-                if index != entry[3]:
-                    entry[3] = index
-                    try:
-                        self.backdrop.itemconfigure(entry[0], fill=palette[index])
-                    except tk.TclError:  # element zniknął razem ze starym płótnem
-                        return True
             if getattr(self, "_dust", None) and tick % 2 == 0:
-                # pył rusza się co drugą klatkę, więc dostaje podwojony dt
+                # pył rusza się co drugą klatkę, więc dostaje podwojony dt;
+                # pojedyncze punkty nie każą Tk odrysować całego płótna
                 dust_dt = min(0.25, max(0.01, dt * 2.0))
                 width = getattr(self, "_canvas_w", 0) or self.root.winfo_width() or WINDOW_W
                 height = getattr(self, "_canvas_h", 0) or self.root.winfo_height() or WINDOW_H
@@ -7347,7 +7285,7 @@ class ClickerApp:
                     item, x, y, speed, phase, radius = entry
                     y -= speed * 8.4 * dust_dt
                     x += math.sin(self._star_phase * 0.18 + phase) * 2.0 * dust_dt
-                    if y < 96:
+                    if y < round(120 * UI_SCALE):
                         y = height - 12
                         x = random.uniform(6, max(7, width - 6))
                     self.backdrop.coords(
@@ -7358,12 +7296,15 @@ class ClickerApp:
         return True
 
     def _drift_background(self, tick: int) -> None:
-        """Bardzo wolny przesuw tapety: warstwy tła i gwiazd tworzą paralaksę.
+        """Bardzo wolny przesuw tapety: pył na tle daje paralaksę.
 
         Ruch to kilka pikseli na kilkadziesiąt sekund i jedno `coords` na
         ~0,5 s, więc nie obciąża renderowania w każdej klatce.
         """
         if tick % 15 != 0 or self._bg_item is None:
+            return
+        if self._effect_quality() == "low":
+            # najniższa jakość: tapeta stoi, bo jej przesuw to pełny przemalunek okna
             return
         self._bg_phase += 0.056
         # tylko w dół: tapeta jest wyrównana do dołu i zapas kadru ma u góry
@@ -7415,51 +7356,18 @@ class ClickerApp:
         self._banner_planet_item: int | None = None
         self._paint_banner()
 
-        name_row = tk.Frame(arena, bg=PANEL)
-        name_row.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 0))
-        name_row.grid_columnconfigure(1, weight=1)
-
-        # Planeta jest w banerze — nie powtarzamy jej małej kopii przy nazwie.
-        self.world_planet = tk.Label(name_row, bg=PANEL, bd=0, highlightthickness=0)
+        # Nazwa, kapsuła dochodu i opis na jednym płótnie: trzy luźne etykiety
+        # bez oprawy nie tworzyły hierarchii, a chip był płaskim prostokątem.
         self._planet_art: tk.PhotoImage | None = None
         self._planet_world: str | None = None
+        self.world_header = ui_rows.WorldHeader(arena, bg=PANEL)
+        self.world_header.grid(row=1, column=0, sticky="ew", padx=16, pady=(2, 0))
 
-        self.world_name_label = tk.Label(
-            name_row, text="", font=ui_display(20, "bold"), fg=TEXT, bg=PANEL, anchor="w"
-        )
-        self.world_name_label.grid(row=0, column=1, sticky="w")
-        self.world_mult_label = tk.Label(
-            name_row, text="", font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG, padx=8, pady=1
-        )
-        self.world_mult_label.grid(row=0, column=2, sticky="e")
-
-        self.world_desc_label = tk.Label(
-            arena, text="", font=ui_font(11), fg=MUTED, bg=PANEL, anchor="w"
-        )
-        self.world_desc_label.grid(row=2, column=0, sticky="w", padx=16, pady=(1, 0))
-
-        coins_row = tk.Frame(arena, bg=PANEL)
-        coins_row.grid(row=3, column=0, pady=(8, 0))
-        # Licznik wyśrodkowany w płycie, jednostka pod spodem (jak w mockupie) —
-        # przy długich liczbach nic nie odjeżdża w prawo.
-        self.coins_label = tk.Label(
-            coins_row, text="0", font=ui_mono(48, "bold"), fg=TEXT, bg=PANEL, anchor="center"
-        )
-        self.coins_label.pack(anchor="center")
-        self.coins_unit_label = tk.Label(
-            coins_row,
-            text=tr("monet", "coins"),
-            font=ui_font(11),
-            fg=MUTED,
-            bg=PANEL,
-            anchor="center",
-        )
-        self.coins_unit_label.pack(anchor="center", pady=(1, 0))
-
-        self.rate_label = tk.Label(
-            arena, text="+0 / s   ·   klik +1", font=ui_font(11), fg=TEXT_DIM, bg=PANEL
-        )
-        self.rate_label.grid(row=4, column=0, pady=(2, 0))
+        # Liczba, jednostka i tempa na jednym płótnie: trzy etykiety Tk stały
+        # na płycie bez oprawy i nie tworzyły żadnej hierarchii.
+        self.coins_display = ui_rows.CoinDisplay(arena, bg=PANEL)
+        self.coins_display.grid(row=3, column=0, sticky="ew", padx=10, pady=(6, 0))
+        self.coins_display.set_rate("+0 / s", tr("klik +1", "click +1"))
 
         self.coin = CoinButton(
             arena,
@@ -7499,19 +7407,15 @@ class ClickerApp:
         )
         self.prestige_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
-        self.prestige_bar = ProgressBar(actions, height=6, bg=PANEL, color=INFO)
+        self.prestige_bar = ui_rows.MeterBar(actions, height=8, bg=PANEL)
         self.prestige_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 4))
 
-        self.prestige_hint = tk.Label(
-            actions, text="", font=ui_font(8), fg=MUTED, bg=PANEL, anchor="w", justify="left"
-        )
-        self.prestige_hint.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.prestige_hint = ui_rows.HintLine(actions, bg=PANEL)
+        self.prestige_hint.grid(row=2, column=0, columnspan=2, sticky="ew")
 
         # pasek "Zapisywanie postępu na koncie…" - pojawia się tylko na czas zapisu
-        self.save_status = tk.Label(
-            actions, text="", font=ui_font(8, "bold"), fg=GOLD_SOFT, bg=PANEL, anchor="w"
-        )
-        self.save_status.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.save_status = ui_rows.HintLine(actions, bg=PANEL, color=GOLD_SOFT)
+        self.save_status.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
 
         self.daily_button = PillButton(
             actions,
@@ -7526,80 +7430,36 @@ class ClickerApp:
         self.daily_button.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
         # onboarding: krótka lista kroków na pierwsze minuty gry
-        self.guide_frame = tk.Frame(arena, bg=CHIP_BG, highlightthickness=1, highlightbackground=LINE)
-        self.guide_frame.grid(row=7, column=0, sticky="ew", padx=16, pady=(4, 0))
-        self.guide_frame.grid_columnconfigure(0, weight=1)
-
-        self.guide_label = tk.Label(
-            self.guide_frame,
-            text="",
-            font=ui_font(8, "bold"),
-            fg=GOLD_SOFT,
+        self.guide_card = ui_rows.HintCard(
+            arena,
+            tr("Pomiń", "Skip"),
+            self._skip_onboarding,
+            accent=GOLD_SOFT,
             bg=CHIP_BG,
-            anchor="w",
-            justify="left",
-            wraplength=300,
         )
-        self.guide_label.grid(row=0, column=0, sticky="w", padx=(10, 6), pady=6)
-        tk.Button(
-            self.guide_frame,
-            text=tr("Pomiń", "Skip"),
-            command=self._skip_onboarding,
-            font=ui_font(8),
-            fg=MUTED,
-            bg=CHIP_BG,
-            activebackground=PANEL_HOVER,
-            activeforeground=TEXT_DIM,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            padx=6,
-            pady=2,
-        ).grid(row=0, column=1, sticky="e", padx=(0, 8))
-        self.guide_frame.grid_remove()
+        self.guide_card.grid(row=7, column=0, sticky="ew", padx=16, pady=(4, 0))
+        self.guide_card.grid_remove()
 
         # karta "Cel dnia / co dalej" - jedna podpowiedź, co ruszyć dalej
-        self.goal_frame = tk.Frame(
-            arena, bg=CHIP_BG, highlightthickness=1, highlightbackground=LINE
-        )
-        self.goal_frame.grid(row=7, column=0, sticky="ew", padx=16, pady=(4, 0))
-        self.goal_frame.grid_columnconfigure(0, weight=1)
-        self.goal_label = tk.Label(
-            self.goal_frame,
-            text="",
-            font=ui_font(8, "bold"),
-            fg=TEXT_DIM,
+        self.goal_card = ui_rows.HintCard(
+            arena,
+            tr("Przejdź", "Go"),
+            self._go_goal,
+            accent=GOLD,
             bg=CHIP_BG,
-            anchor="w",
-            justify="left",
-            wraplength=280,
         )
-        self.goal_label.grid(row=0, column=0, sticky="w", padx=(10, 6), pady=6)
-        tk.Button(
-            self.goal_frame,
-            text=tr("Przejdź", "Go"),
-            command=self._go_goal,
-            font=ui_font(8, "bold"),
-            fg=GOLD_SOFT,
-            bg=CHIP_BG,
-            activebackground=PANEL_HOVER,
-            activeforeground=GOLD,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            cursor="hand2",
-            padx=8,
-            pady=2,
-        ).grid(row=0, column=1, sticky="e", padx=(0, 8))
-        self.goal_frame.grid_remove()
+        self.goal_card.grid(row=7, column=0, sticky="ew", padx=16, pady=(4, 0))
+        self.goal_card.grid_remove()
         self._goal_text = ""
         self._goal_visible = False
 
-        self.toast_label = tk.Label(
-            arena, text="", font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=PANEL
-        )
-        self.toast_label.grid(row=8, column=0, pady=(2, 8))
+        self.toast_chip = ui_rows.ToastChip(arena, bg=PANEL, color=GOLD_SOFT)
+        self.toast_chip.grid(row=8, column=0, pady=(0, 6))
+
+        # rebirth i nowe osiągnięcia dostają mocniejszy moment niż toast
+        self.celebration = ui_rows.CelebrationCard(arena, anim=self.animator, bg=PANEL)
+        self.celebration.grid(row=9, column=0, pady=(0, 4))
+        self.celebration.grid_remove()
 
     def _button(
         self, parent: tk.Misc, text: str, command: Callable[[], None], fg: str = GOLD
@@ -7661,9 +7521,10 @@ class ClickerApp:
             shop, height=3, bg=PANEL, highlightthickness=0, bd=0
         )
         self.tab_underline.grid(row=1, column=0, sticky="ew", padx=10)
-        self._underline_rect = self.tab_underline.create_rectangle(
-            0, 0, 0, 3, fill=GOLD, outline=""
-        )
+        # gradientowy pasek: obrazek sunie zamiast prostokąta z płaskim złotem
+        self._underline_item = self.tab_underline.create_image(0, 0, anchor="nw")
+        self._underline_art: tk.PhotoImage | None = None
+        self._underline_px = 0
 
         container = tk.Frame(shop, bg=PANEL)
         container.grid(row=2, column=0, sticky="nsew")
@@ -7968,14 +7829,13 @@ class ClickerApp:
         parent.grid_columnconfigure(0, weight=1)
         parent.grid_rowconfigure(1, weight=1)
 
-        head = tk.Frame(parent, bg=PANEL)
-        head.grid(row=0, column=0, sticky="ew", padx=16, pady=(6, 6))
-        head.grid_columnconfigure(1, weight=1)
-        # portret z animowanym tłem i nakładką (kosmetyki z gemów)
-        self.avatar_canvas = tk.Canvas(
-            head, width=96, height=96, bg=PANEL, highlightthickness=0, bd=0
+        # nagłówek profilu: prerenderowana karta z portretem, nazwą i odznakami
+        self.profile_header = ui_rows.ProfileHeader(
+            parent, tr("Kosmetyki", "Cosmetics"), self._open_cosmetics, bg=PANEL
         )
-        self.avatar_canvas.grid(row=0, column=0, rowspan=2, padx=(0, 14), pady=2)
+        self.profile_header.grid(row=0, column=0, sticky="ew", padx=16, pady=(6, 6))
+        # portret z animowanym tłem i nakładką (kosmetyki z gemów)
+        self.avatar_canvas = self.profile_header.avatar
         self._avatar_bg_item = self.avatar_canvas.create_image(48, 48, anchor="center")
         self._avatar_aura_item = self.avatar_canvas.create_image(48, 48, anchor="center")
         self._avatar_face_item = self.avatar_canvas.create_image(48, 48, anchor="center")
@@ -7986,21 +7846,9 @@ class ClickerApp:
         self._avatar_phase = 0
         self._avatar_job = None
         self._paint_avatar()
-        self.profile_name = tk.Label(
-            head, text=tr("Grasz bez konta", "Playing without an account"),
-            font=ui_font(16, "bold"), fg=TEXT, bg=PANEL, anchor="w"
+        self.profile_header.set_name(
+            tr("Grasz bez konta", "Playing without an account")
         )
-        self.profile_name.grid(row=0, column=1, sticky="w")
-        self.profile_since = tk.Label(
-            head, text="", font=ui_font(10), fg=MUTED, bg=PANEL, anchor="w"
-        )
-        self.profile_since.grid(row=1, column=1, sticky="w")
-        self.profile_badges = tk.Frame(head, bg=PANEL)
-        self.profile_badges.grid(row=0, column=2, rowspan=2, sticky="e")
-        PillButton(
-            head, tr("Kosmetyki", "Cosmetics"), self._open_cosmetics,
-            variant="chip", height=28, font_size=11, icon_name="star", bg=PANEL,
-        ).grid(row=2, column=0, columnspan=3, sticky="e", pady=(4, 0))
 
         scroll = ScrollFrame(parent, bg=PANEL)
         scroll.grid(row=1, column=0, sticky="nsew", padx=(8, 4), pady=(0, 4))
@@ -8203,14 +8051,14 @@ class ClickerApp:
             data = profile if isinstance(profile, dict) else {}
         stats = data.get("stats") if isinstance(data.get("stats"), dict) else {}
         display = str(data.get("display") or tr("Gracz", "Player"))
-        self.profile_name.configure(text=display)
+        self.profile_header.set_name(display)
         if other:
             self._paint_avatar(data.get("look") if isinstance(data.get("look"), dict) else {})
         else:
             self._paint_avatar()
         when = when_text(as_number(data.get("created")), "%d.%m.%Y")
-        self.profile_since.configure(
-            text=(
+        self.profile_header.set_note(
+            (
                 tr(f"Konto od {when}", f"Account since {when}")
                 if when
                 else tr("Bez konta — postęp nie jest zapisywany", "No account — progress is not saved")
@@ -8218,17 +8066,13 @@ class ClickerApp:
             + (tr(" · profil innego gracza", " · another player's profile") if other else "")
         )
 
-        for child in self.profile_badges.winfo_children():
-            child.destroy()
-        badges = [badge for badge in BADGE_ORDER if badge in (data.get("badges") or [])]
-        if badges:
-            for badge in badges:
-                BadgePill(self.profile_badges, badge, bg=PANEL).pack(side="left", padx=(6, 0))
-        else:
-            tk.Label(
-                self.profile_badges, text=tr("brak odznak", "no badges"),
-                font=ui_font(8), fg="#5c6784", bg=PANEL,
-            ).pack(side="left")
+        owned = set(data.get("badges") or [])
+        chips = []
+        for badge in BADGE_ORDER:
+            if badge in owned:
+                name, glyph, fill, color, edge = BADGES[badge]
+                chips.append((f"{glyph} {name}", fill, color, edge))
+        self.profile_header.set_badges(chips, tr("brak odznak", "no badges"))
 
         board = board if isinstance(board, dict) else {}
         me = board.get("me")
@@ -8788,6 +8632,7 @@ class ClickerApp:
             tr("Gwiezdne tło, iskry, pulsująca moneta", "Star background, sparks, pulsing coin"),
             "animations",
         )
+        row = self._settings_effects(box, row)
 
         row = self._settings_scale(box, row)
 
@@ -8864,6 +8709,60 @@ class ClickerApp:
         card.mount(switch)
         self.setting_switches[key] = switch
         return row + 1
+
+    def _settings_effects(self, parent: tk.Misc, row: int) -> int:
+        """Jakość efektów tła: pył, paralaksa i tempo sceny.
+
+        Wygląd przy „Wysokiej” jest dokładnie taki jak dotąd — to ustawienie
+        dla słabszych komputerów, nie zmiana designu.
+        """
+        card = self._settings_card(
+            parent,
+            row,
+            tr("Jakość efektów", "Effects quality"),
+            tr(
+                "Pył, paralaksa tapety i tempo sceny. „Wysoka” to pełny wygląd gry.",
+                "Dust, wallpaper parallax and scene rate. “High” is the full look.",
+            ),
+            "star",
+            height=104,
+        )
+        bar = tk.Frame(card)
+        self.effect_buttons = {}
+        current = self._effect_quality()
+        names = {
+            "low": tr("Niska", "Low"),
+            "medium": tr("Średnia", "Medium"),
+            "high": tr("Wysoka", "High"),
+        }
+        for key in ("low", "medium", "high"):
+            button = PillButton(
+                bar,
+                names[key],
+                lambda value=key: self._set_effects(value),
+                variant="chip",
+                height=28,
+                font_size=11,
+            )
+            button.pack(side="left", padx=(0, 6))
+            button.set_active(key == current)
+            self.effect_buttons[key] = button
+        card.mount_body(bar)
+        return row + 1
+
+    def _set_effects(self, value: str) -> None:
+        """Zmiana jakości efektów: nowe tempo sceny i nowa liczba drobinek pyłu."""
+        if value not in EFFECT_QUALITY:
+            return
+        self.state.settings["effects"] = value
+        for key, button in getattr(self, "effect_buttons", {}).items():
+            button.set_active(key == value)
+        self._dust = []
+        self._dust_geom = None
+        self._start_animations()
+        self._size = (0, 0)
+        self._layout()
+        save_state(self.state)
 
     def _settings_scale(self, parent: tk.Misc, row: int) -> int:
         """Skala interfejsu — dla małych ekranów i powiększenia Windows."""
@@ -8948,11 +8847,18 @@ class ClickerApp:
             if isinstance(
                 widget,
                 (
-                    BuyButton,
                     CardRow,
                     GoldSlider,
                     PillButton,
                     TabButton,
+                    ui_rows.HintCard,
+                    ui_rows.ProfileHeader,
+                    ui_rows.ToastChip,
+                    ui_rows.CoinDisplay,
+                    ui_rows.MeterBar,
+                    ui_rows.WorldHeader,
+                    ui_rows.HintLine,
+                    ui_rows.CelebrationCard,
                     ToggleSwitch,
                     ui_rows.SettingsHeader,
                 ),
@@ -8983,13 +8889,9 @@ class ClickerApp:
         walk(self.root)
 
     def _rescale_ui_images(self) -> None:
-        """Przelicza grafiki nagłówka i planet na nową skalę."""
-        self._logo_art = scaled_image("logo.png", width=max(1, round(96 * UI_SCALE)))
-        if self._logo_item is not None and self._logo_art is not None:
-            self.backdrop.itemconfigure(self._logo_item, image=self._logo_art)
-        self._title_art = scaled_image("wordmark.png", width=max(1, round(320 * UI_SCALE)))
-        if self._title_item is not None and self._title_art is not None:
-            self.backdrop.itemconfigure(self._title_item, image=self._title_art)
+        """Przelicza grafiki pasków i planet na nową skalę."""
+        self.top_bar.apply_ui_scale()
+        self.status_strip.apply_ui_scale()
         for world_id, card in self.world_rows.items():
             card.set_art(
                 scaled_image(
@@ -8997,12 +8899,6 @@ class ClickerApp:
                 )
             )
             card.apply_ui_scale()
-        for info in self._header_chips.values():
-            info["photo"] = scaled_image(
-                info["source"], width=max(1, round(self.HEADER_CHIP_ICON * UI_SCALE))
-            )
-            info["x"] = None
-        self._position_chip()
         self._refresh_world_planet()
 
     def _refresh_world_planet(self) -> None:
@@ -9014,12 +8910,6 @@ class ClickerApp:
         art = scaled_image(name, width=max(1, round(112 * UI_SCALE)))
         if art is not None:
             self._planet_art = art
-            label = getattr(self, "world_planet", None)
-            if label is not None:
-                try:
-                    label.configure(image=art)
-                except tk.TclError:
-                    pass
         banner = getattr(self, "world_banner", None)
         if banner is None:
             return
@@ -9876,6 +9766,10 @@ class ClickerApp:
         )
         self.root.after(500, self._on_close)
 
+    def _effect_quality(self) -> str:
+        value = str(self.state.settings.get("effects") or "high")
+        return value if value in EFFECT_QUALITY else "high"
+
     def _on_setting(self, key: str, value: bool) -> None:
         self.state.settings[key] = value
         if key in ("sound", "music"):
@@ -10398,7 +10292,7 @@ class ClickerApp:
         """Pasek pod przyciskami: komunikat o zapisie pojawia się i znika razem z operacją."""
         label = self.save_status
         if label is not None and label.winfo_exists():
-            label.configure(text=text)
+            label.set_text(text)
 
     def _save_now(self) -> None:
         save_state(self.state)
@@ -10438,6 +10332,46 @@ class ClickerApp:
             self._refresh_players()
         # odśwież pokazaną zakładkę; refresh sam pomija ukryte
         self.refresh()
+        if previous != key:
+            self._pulse_tab_in(key)
+
+    def _tab_rows(self, key: str) -> list:
+        """Wiersze zakładki, które po wejściu mają się rozjaśnić."""
+        sources = {
+            "upgrades": lambda: self.rows.values(),
+            "worlds": lambda: self.world_rows.values(),
+            "quests": lambda: [*self.quest_rows.values(), *self.daily_rows.values()],
+            "achievements": lambda: self.achievement_rows.values(),
+        }
+        source = sources.get(key)
+        if source is None:
+            return []
+        try:
+            return list(source())
+        except AttributeError:  # zakładka jeszcze nie zbudowana
+            return []
+
+    def _pulse_tab_in(self, key: str) -> None:
+        """Nowa zakładka wjeżdża: karty rozjaśniają się jedna po drugiej.
+
+        Tk nie umie przenikać jednego widgetu w drugi, a podmiana mapy zakładek
+        kosztowała ~90 ms — dlatego zamiast cross-fade lista dostaje schodkowe
+        rozjaśnienie, czyli ten sam efekt „treść się pojawiła”, bez relayoutu.
+        """
+        if not self.state.settings.get("animations", True):
+            return
+        for index, row in enumerate(self._tab_rows(key)[:8]):
+            def fire(target=row) -> None:
+                try:
+                    if target.winfo_exists():
+                        target.pulse()
+                except tk.TclError:
+                    return
+
+            try:
+                self.root.after(index * 18, fire)
+            except tk.TclError:  # pragma: no cover - okno już zamknięte
+                return
 
     def _move_underline(self, key: str) -> None:
         button = self.tab_buttons[key]
@@ -10450,26 +10384,37 @@ class ClickerApp:
         if not self.state.settings.get("animations", True):
             self.animator.stop("underline")
             x, w = self._underline_target
-            self.tab_underline.coords(self._underline_rect, x, 0, x + w, 3)
+            self._set_underline(x, w)
             return
         self.animator.track(
             "underline", self._underline_anim, every_ms=FRAME_MS, owner=self.root, tag="app"
         )
 
+    def _set_underline(self, x: float, width: float) -> None:
+        """Stawia złoty pasek pod zakładką; szerokość kwantyzowana pod cache."""
+        quantized = max(0, round(max(0.0, width) / 4) * 4)
+        if quantized != self._underline_px:
+            self._underline_px = quantized
+            self._underline_art = ui_gfx.underline(quantized, 3) if quantized >= 4 else None
+            self.tab_underline.itemconfigure(
+                self._underline_item, image=self._underline_art or ""
+            )
+        self.tab_underline.coords(self._underline_item, round(x), 0)
+
     def _underline_anim(self, dt: float) -> bool:
         """Podkreślenie zakładki sunie do celu i samo się zatrzymuje."""
         try:
-            current = self.tab_underline.coords(self._underline_rect)
+            coords = self.tab_underline.coords(self._underline_item)
         except tk.TclError:
             return False
-        x = current[0] if current else 0.0
-        width = (current[2] - current[0]) if current else 0.0
+        x = float(coords[0]) if coords else 0.0
+        width = float(self._underline_px)
         target_x, target_w = self._underline_target
         k = 1.0 - (1.0 - 0.55) ** (dt / FRAME_S)
         next_x = x + (target_x - x) * k
         next_w = width + (target_w - width) * k
         try:
-            self.tab_underline.coords(self._underline_rect, next_x, 0, next_x + next_w, 3)
+            self._set_underline(next_x, next_w)
         except tk.TclError:
             return False
         return abs(target_x - next_x) > 1.0 or abs(target_w - next_w) > 1.0
@@ -10520,8 +10465,9 @@ class ClickerApp:
             card = self.world_rows.get(world.id)
             if card is not None:
                 card.pulse()
-            self._celebrate_world(world)
+            self._cinematic_later(lambda: self._reveal_world(world))
             return
+        previous = self.state.world_info()
         if self.state.world_id == world.id:
             return
         self.state.world_id = world.id
@@ -10534,6 +10480,130 @@ class ClickerApp:
             )
         )
         self.audio.play("buy")
+        card = self.world_rows.get(world.id)
+        if card is not None:
+            card.pulse()
+        if previous.id != world.id:
+            self._cinematic_later(lambda: self._travel_world(world, previous))
+
+    # --- cinematic: odkrycie świata i podróż ---
+
+    @property
+    def _kicker_reveal(self) -> str:
+        return tr("O D K R Y C I E", "D I S C O V E R Y")
+
+    @property
+    def _kicker_travel(self) -> str:
+        return tr("P O D R Ó Ż", "T R A V E L")
+
+    @property
+    def _skip_label(self) -> str:
+        return tr("Pomiń  ·  Esc", "Skip  ·  Esc")
+
+    def _cinematic_scale(self) -> float:
+        """Niższa jakość efektów skraca scenę, ale nie zmienia choreografii."""
+        return {"low": 0.72, "medium": 0.88}.get(self._effect_quality(), 1.0)
+
+    def _cinematic_stage_for(self) -> CelebrationStage:
+        stage = self._cinematic_stage
+        if stage is None:
+            stage = CelebrationStage(self.root)
+            self._cinematic_stage = stage
+        return stage
+
+    def _finish_cinematic(self) -> None:
+        self._cancel_cinematic_timer()
+        shot = getattr(self, "_cinematic", None)
+        self._cinematic = None
+        if shot is not None:
+            shot.finish()
+
+    def _cancel_cinematic_timer(self) -> None:
+        if self._cinematic_timer is None:
+            return
+        try:
+            self.root.after_cancel(self._cinematic_timer)
+        except (tk.TclError, ValueError):  # pragma: no cover - okno zamknięte
+            pass
+        self._cinematic_timer = None
+
+    def _cinematic_later(self, build) -> None:
+        """Buduje scenę dopiero, gdy karta świata już pulsuje na ekranie.
+
+        Pulsowanie jest rysowane od razu (update_idletasks), a ciężki wypiek
+        sceny startuje w następnej klatce — gracz widzi reakcję na kliknięcie,
+        zanim gra zamarznie na czas wypieku.
+        """
+        self._cancel_cinematic_timer()
+        self.root.update_idletasks()
+        if not self.root.winfo_exists():  # pragma: no cover - okno zamknięte
+            return
+        self._cinematic_timer = self.root.after(CINEMA_BUILD_MS, lambda: self._run_cinematic(build))
+
+    def _run_cinematic(self, build) -> None:
+        self._cinematic_timer = None
+        build()
+
+    def _clear_cinematic(self) -> None:
+        self._cinematic = None
+
+    def _reveal_world(self, world: World) -> None:
+        """Pełnoekranowe odkrycie kupionego świata (4–6 s)."""
+        self._finish_cinematic()
+        coin = self.coin
+        coin.pop()
+        coin.ripple()
+        coin.burst(coin._size / 2, coin._size / 2, world.shine, 26)
+        if not self.state.settings.get("animations", True):
+            return
+        self._cinematic = ui_cinematic.WorldReveal(
+            self._cinematic_stage_for(),
+            self.animator,
+            assets=ASSETS_DIR,
+            world_id=world.id,
+            accent=world.coin,
+            title=loc(world.name, world.en),
+            subtitle=loc(world.desc, world.en_desc),
+            chip=tr(
+                f"dochód ×{fmt(world.multiplier)}",
+                f"income ×{fmt(world.multiplier)}",
+            ),
+            kicker=self._kicker_reveal,
+            skip_label=self._skip_label,
+            duration_scale=self._cinematic_scale(),
+            on_done=self._clear_cinematic,
+        )
+        if getattr(self._cinematic, "_closed", False):
+            self._cinematic = None
+
+    def _travel_world(self, world: World, previous: World) -> None:
+        """Krótka podróż między światami (1,6–2,4 s) — inna scena niż zakup."""
+        self._finish_cinematic()
+        if not self.state.settings.get("animations", True):
+            return
+        if previous.id == world.id:
+            return
+        self._cinematic = ui_cinematic.WorldTravel(
+            self._cinematic_stage_for(),
+            self.animator,
+            assets=ASSETS_DIR,
+            world_id=world.id,
+            accent=world.coin,
+            source_accent=previous.coin,
+            source_id=previous.id,
+            title=loc(world.name, world.en),
+            subtitle=loc(world.desc, world.en_desc),
+            chip=tr(
+                f"dochód ×{fmt(world.multiplier)}",
+                f"income ×{fmt(world.multiplier)}",
+            ),
+            kicker=self._kicker_travel,
+            skip_label=self._skip_label,
+            duration_scale=self._cinematic_scale(),
+            on_done=self._clear_cinematic,
+        )
+        if getattr(self._cinematic, "_closed", False):
+            self._cinematic = None
 
     def _celebrate_world(self, world: World) -> None:
         """Pokazuje efekt kupna świata (iskry, fale, karta) na chwilę nad grą."""
@@ -10571,30 +10641,27 @@ class ClickerApp:
                 self._shown_coins = target
         else:
             self._shown_coins = target
-        set_text(self.coins_label, fmt(self._shown_coins))
-        set_text(self.coins_unit_label, tr("monet", "coins"))
+        self.coins_display.set_coins(fmt(self._shown_coins))
+        self.coins_display.set_unit(tr("monet", "coins"))
 
         boost_text = ""
         if state.boost_active():
             boost_text = tr(
-                f"   ·   ×{int(BOOST_MULTIPLIER)} jeszcze {format_clock(state.boost_until - now)} s",
-                f"   ·   ×{int(BOOST_MULTIPLIER)} for {format_clock(state.boost_until - now)} s",
+                f"×{int(BOOST_MULTIPLIER)} jeszcze {format_clock(state.boost_until - now)} s",
+                f"×{int(BOOST_MULTIPLIER)} for {format_clock(state.boost_until - now)} s",
             )
-        event_text = f"   ·   {state.event_name}" if state.event_name else ""
-        set_text(
-            self.rate_label,
-            tr(
-                f"+{fmt(income)} / s   ·   klik +{fmt(state.click_value())}"
-                f"{boost_text}{event_text}",
-                f"+{fmt(income)} / s   ·   click +{fmt(state.click_value())}"
-                f"{boost_text}{event_text}",
-            ),
+        self.coins_display.set_rate(
+            f"+{fmt(income)} / s",
+            tr(f"klik +{fmt(state.click_value())}", f"click +{fmt(state.click_value())}"),
+            " · ".join(part for part in (boost_text, state.event_name) if part),
         )
 
         world = state.world_info()
-        set_text(self.world_name_label, loc(world.name, world.en))
-        set_text(self.world_mult_label, tr(f"dochód ×{fmt(world.multiplier)}", f"income ×{fmt(world.multiplier)}"))
-        set_text(self.world_desc_label, loc(world.desc, world.en_desc))
+        self.world_header.set_world(
+            loc(world.name, world.en),
+            tr(f"dochód ×{fmt(world.multiplier)}", f"income ×{fmt(world.multiplier)}"),
+            loc(world.desc, world.en_desc),
+        )
         if world.id != self._palette_id:
             self._palette_id = world.id
             self.coin.set_world(world)
@@ -10607,7 +10674,6 @@ class ClickerApp:
                 planet = scaled_image(planet_name, width=max(1, round(112 * UI_SCALE)))
                 if planet is not None:
                     self._planet_art = planet
-                    self.world_planet.configure(image=self._planet_art)
                     # Ta sama planeta trafia też do banera świata, po prawej
                     # stronie — duża, czytelna grafika zamiast samego kadru tła.
                     banner_h = self.world_banner.winfo_height() or 120
@@ -10632,15 +10698,14 @@ class ClickerApp:
                         )
                     self.world_banner.tag_raise(self._banner_planet_item)
 
-        # teksty na canvasie zmieniają się rzadko — nie ruszamy ich co klatkę
+        # teksty na paskach zmieniają się rzadko — nie ruszamy ich co klatkę
         chip_text = tr(
             f"mnożnik ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
             f"multiplier ×{fmt(state.global_multiplier() * state.boost_multiplier())}",
         )
         if chip_text != getattr(self, "_chip_cache", None):
             self._chip_cache = chip_text
-            self.backdrop.itemconfigure(self._chip_text, text=chip_text)
-            self._position_chip()
+            self.top_bar.set_multiplier(chip_text)
         footer_text = tr(
             f"Zebrano łącznie {fmt(state.total_earned)}   ·   kliknięć {fmt(state.clicks)}"
             f"   ·   {fmt(income)} / s",
@@ -10649,7 +10714,7 @@ class ClickerApp:
         )
         if footer_text != getattr(self, "_footer_cache", None):
             self._footer_cache = footer_text
-            self.backdrop.itemconfigure(self._footer_left, text=footer_text)
+            self.status_strip.set_left(footer_text)
 
         # ukryte zakładki nie marnują klatek: odświeżamy tylko widoczną,
         # a pozostałe nadrobią przy swoim _select_tab
@@ -10762,128 +10827,6 @@ class ClickerApp:
             cards["quests"].set_value(f"{quest_done} / {len(QUESTS)}")
             cards["purchases"].set_value(fmt(state.purchases))
             cards["time"].set_value(format_duration(state.playtime))
-
-    HEADER_CHIP_ICON = 16
-    HEADER_CHIP_HEIGHT = 30
-
-    def _build_header_chips(self) -> None:
-        """Plakietki TikTok i Discord rysowane na tapecie jako elementy Canvasu.
-
-        Obraz ma kanał alfa, więc zaokrąglone rogi mieszają się z gwiazdami —
-        zwykły widget Tk zawsze pokazałby kwadrat swojego tła.
-        """
-        self._header_font = tkfont.Font(font=ui_font(10, "bold"))
-        self._header_chips = {}
-        for key, label, source, action in (
-            ("tiktok", "TikTok", "tiktok.png", self._open_tiktok),
-            ("discord", "Discord", "discord.png", self._open_discord),
-        ):
-            bg = self.backdrop.create_image(0, 0, anchor="nw", tags="ui")
-            icon = self.backdrop.create_image(0, 0, anchor="w", tags="ui")
-            text = self.backdrop.create_text(
-                0, 0, anchor="w", text=label, font=ui_font(10, "bold"),
-                fill=TEXT_DIM, tags="ui",
-            )
-            self._header_chips[key] = {
-                "bg": bg,
-                "icon": icon,
-                "text": text,
-                "source": source,
-                "hover": False,
-                "x": None,
-                "size": (0, 0),
-                "art": None,
-                "photo": scaled_image(
-                    source, width=max(1, round(self.HEADER_CHIP_ICON * UI_SCALE))
-                ),
-            }
-            for item in (bg, icon, text):
-                self.backdrop.tag_bind(item, "<Button-1>", lambda _event, a=action: a())
-                self.backdrop.tag_bind(
-                    item, "<Enter>", lambda _event, k=key: self._hover_header_chip(k, True)
-                )
-                self.backdrop.tag_bind(
-                    item, "<Leave>", lambda _event, k=key: self._hover_header_chip(k, False)
-                )
-
-    def _header_chip_size(self, key: str) -> tuple[int, int]:
-        info = self._header_chips[key]
-        icon = round(self.HEADER_CHIP_ICON * UI_SCALE)
-        label = self.backdrop.itemcget(info["text"], "text")
-        width = icon + round(38 * UI_SCALE) + self._header_font.measure(label)
-        return width, round(self.HEADER_CHIP_HEIGHT * UI_SCALE)
-
-    def _paint_header_chip(self, key: str) -> None:
-        info = self._header_chips[key]
-        width, height = info["size"]
-        if width < 2 or height < 2:
-            return
-        radius = max(6, height // 2)
-        art = ui_gfx.button_background(
-            width, height, "chip_hover" if info["hover"] else "chip", radius=radius
-        )
-        info["art"] = art
-        if art is not None:
-            self.backdrop.itemconfigure(info["bg"], image=art)
-        self.backdrop.itemconfigure(info["icon"], image=info["photo"])
-        self.backdrop.itemconfigure(info["text"], fill=TEXT if info["hover"] else TEXT_DIM)
-
-    def _hover_header_chip(self, key: str, hover: bool) -> None:
-        info = self._header_chips.get(key)
-        if info is None or info["hover"] == hover:
-            return
-        info["hover"] = hover
-        self._paint_header_chip(key)
-        try:
-            self.backdrop.configure(cursor="hand2" if hover else "")
-        except tk.TclError:  # pragma: no cover - okno już zamknięte
-            return
-
-    def _place_header_chips(self, right: float, middle: float) -> None:
-        """Układa plakietki od prawej: Discord, TikTok — tuż przed mnożnikiem."""
-        gap = round(8 * UI_SCALE)
-        for key in ("discord", "tiktok"):
-            info = self._header_chips.get(key)
-            if info is None:
-                continue
-            size = self._header_chip_size(key)
-            x = right - size[0]
-            if x != info["x"] or size != info["size"]:
-                info["x"] = x
-                info["size"] = size
-                pad = round(12 * UI_SCALE)
-                self.backdrop.coords(info["bg"], x, middle - size[1] / 2)
-                self.backdrop.coords(info["icon"], x + pad, middle)
-                self.backdrop.coords(
-                    info["text"],
-                    x + pad + round(self.HEADER_CHIP_ICON * UI_SCALE) + round(7 * UI_SCALE),
-                    middle,
-                )
-                self._paint_header_chip(key)
-            right = x - gap
-
-    def _position_chip(self) -> None:
-        """Mnożnik w szklanej kapsule; reszta nagłówka układa się od niego w lewo."""
-        box = self.backdrop.bbox(self._chip_text)
-        if box is None:
-            return
-        left, top, right, bottom = box
-        pad_x = round(15 * UI_SCALE)
-        pad_y = round(8 * UI_SCALE)
-        width = int(right - left + 2 * pad_x)
-        height = int(bottom - top + 2 * pad_y)
-        middle = (top + bottom) / 2
-        if (width, height) != getattr(self, "_chip_size", None):
-            self._chip_size = (width, height)
-            self._chip_art = ui_gfx.panel(
-                width, height, height // 2, "#101d31", "#0a1424",
-                mix(LINE, GOLD, 0.45), sheen=0.05,
-            )
-            if self._chip_art is not None:
-                self.backdrop.itemconfigure(self._chip_bg, image=self._chip_art)
-                self.backdrop.coords(self._chip_bg, left - pad_x, top - pad_y)
-                self.backdrop.tag_lower(self._chip_bg, self._chip_text)
-        self._place_header_chips(left - pad_x - round(10 * UI_SCALE), middle)
 
     def _open_url(self, url: str) -> None:
         """Otwiera adres w domyslnej przegladarce (fallback: systemowy startfile)."""
@@ -11023,34 +10966,39 @@ class ClickerApp:
         window.configure(bg=PANEL)
         window.resizable(False, False)
         window.transient(self.root)
-        tk.Frame(window, bg=GOLD_SOFT, height=3).pack(fill="x")
-        body = tk.Frame(window, bg=PANEL)
-        body.pack(padx=30, pady=(16, 20))
-        tk.Label(
-            body, text=tr("Skróty i pomoc", "Shortcuts and help"),
-            font=ui_font(15, "bold"), fg=TEXT, bg=PANEL,
-        ).pack(anchor="w")
-        lines = (
+
+        panel = ui_rows.DialogPanel(
+            window,
+            tr("Skróty i pomoc", "Shortcuts and help"),
+            tr(
+                "Wszystko zrobisz też myszką — skróty tylko przyspieszają grę.",
+                "Everything works with the mouse too — shortcuts just speed it up.",
+            ),
+            "info",
+            width=470,
+            accent=GOLD_SOFT,
+        )
+        panel.pack()
+        body = panel.body
+        for key, desc in (
             (tr("Spacja", "Space"), tr("kliknięcie monety", "click the coin")),
             ("R", tr("szał klikania", "click frenzy")),
             ("1-7", tr("przełączanie zakładek", "switch tabs")),
             ("D", tr("nagroda dzienna", "daily reward")),
             ("F1", tr("ta pomoc", "this help")),
             ("F11", tr("pełny ekran", "full screen")),
-        )
-        grid = tk.Frame(body, bg=PANEL)
-        grid.pack(anchor="w", pady=(10, 12))
-        for index, (key, desc) in enumerate(lines):
-            tk.Label(
-                grid, text=key, font=ui_font(9, "bold"), fg=GOLD_SOFT, bg=CHIP_BG,
-                padx=8, pady=2,
-            ).grid(row=index, column=0, sticky="w", pady=3, padx=(0, 10))
-            tk.Label(
-                grid, text=desc, font=ui_font(9), fg=TEXT_DIM, bg=PANEL, anchor="w"
-            ).grid(row=index, column=1, sticky="w", pady=3)
+        ):
+            ui_rows.DialogRow(
+                body, title=desc, icon_name="", action=key, height=50
+            ).pack(fill="x", pady=(0, 4))
+
+        footer = tk.Frame(body, bg=PANEL)
+        footer.pack(fill="x", pady=(6, 0))
+        self._button(footer, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(side="left")
+
         self._help_dialog = window
         window.bind("<Destroy>", self._forget_help)
-        self._button(body, tr("Zamknij", "Close"), window.destroy, fg=MUTED).pack(anchor="w")
+        panel.fit()
         window.update_idletasks()
         x = self.root.winfo_x() + max(0, (self.root.winfo_width() - window.winfo_reqwidth()) // 2)
         y = self.root.winfo_y() + max(0, (self.root.winfo_height() - window.winfo_reqheight()) // 3)
@@ -11147,13 +11095,13 @@ class ClickerApp:
 
     def _refresh_goal(self) -> None:
         """Karta "co dalej" - w miejscu porad, gdy onboarding jest już zamknięty."""
-        frame = getattr(self, "goal_frame", None)
-        if frame is None:
+        card = getattr(self, "goal_card", None)
+        if card is None:
             return
         if self.state.onboard < len(ONBOARD_STEPS):
             if self._goal_visible:
                 self._goal_visible = False
-                frame.grid_remove()
+                card.grid_remove()
             return
         now = time.time()
         if self._goal_visible and now - self._goal_at < 0.5:
@@ -11163,10 +11111,10 @@ class ClickerApp:
         self._goal_tab = tab
         if text != self._goal_text:
             self._goal_text = text
-            set_text(self.goal_label, text)
+            card.set_text(text)
         if not self._goal_visible:
             self._goal_visible = True
-            frame.grid()
+            card.grid()
 
     def _refresh_buttons(self, now: float) -> None:
         self._tick_creator_bonus()
@@ -11201,7 +11149,7 @@ class ClickerApp:
         if gain >= 1:
             set_text(self.prestige_button, f"Rebirth +{gain}")
             self.prestige_button.configure(state="normal")
-            self.prestige_bar.set(self.state.prestige_progress(), INFO)
+            self.prestige_bar.set(self.state.prestige_progress(), gold=False)
             if gain >= PRESTIGE_MAX_GAIN:
                 hint = tr(
                     f"Gotowe: +{gain} pkt (+{fmt(gain * PRESTIGE_BONUS * 100)}%) — "
@@ -11220,7 +11168,7 @@ class ClickerApp:
         else:
             set_text(self.prestige_button, "Rebirth")
             self.prestige_button.configure(state="disabled")
-            self.prestige_bar.set(self.state.prestige_progress(), GOLD)
+            self.prestige_bar.set(self.state.prestige_progress(), gold=True)
             missing = max(0.0, threshold - self.state.coins)
             set_text(
                 self.prestige_hint,
@@ -11231,6 +11179,12 @@ class ClickerApp:
                     f"{fmt(missing)} missing for +1 pt.",
                 ),
             )
+
+        # arena mogła urosnąć (karta celu, pasek zapisu, dłuższa podpowiedź) —
+        # wtedy siatka ściska wiersz monety, więc dociągamy jej rozmiar
+        arena = getattr(self, "_arena", None)
+        if arena is not None and arena.winfo_reqheight() > arena.winfo_height() + 2:
+            self._fit_arena()
 
     # --- wydarzenia serwerowe ---
 
@@ -11357,7 +11311,7 @@ class ClickerApp:
         # zostawiał stary wynik na ekranie. Zamiast tego domykamy animację.
         if self._shown_coins > self.state.coins + 1.0:
             self._shown_coins = self.state.coins
-            set_text(self.coins_label, fmt(self._shown_coins))
+            self.coins_display.set_coins(fmt(self._shown_coins))
             return
         gain = self.state.click_value()
         self.state.add(gain)
@@ -11380,8 +11334,9 @@ class ClickerApp:
             self.audio.play("buy")
             row = self.rows.get(upgrade_id)
             if row is not None:
+                # karta ulepszenia sama rozjaśnia się po zakupie (pulse),
+                # stary przycisk BuyButton już nie istnieje
                 row.pulse()
-                row.buy.success()
             self._after_change()
             save_state(self.state)
         else:
@@ -11442,11 +11397,13 @@ class ClickerApp:
         save_state(self.state)
         if gained:
             self.audio.play("prestige")
-            self._toast(
+            self._celebrate(
+                "star",
+                tr("Rebirth", "Rebirth"),
                 tr(
-                    f"Rebirth: +{gained} pkt prestiżu · +{gained * GEM_REBIRTH} ✦",
-                    f"Rebirth: +{gained} rebirth points · +{gained * GEM_REBIRTH} ✦",
-                )
+                    f"+{gained} pkt prestiżu · +{gained * GEM_REBIRTH} ✦",
+                    f"+{gained} rebirth points · +{gained * GEM_REBIRTH} ✦",
+                ),
             )
 
     def reset(self) -> None:
@@ -11510,13 +11467,17 @@ class ClickerApp:
             )
         elif fresh:
             self.audio.play("achieve")
-            self._toast(
+            last = fresh[-1]
+            extra = f" (+{len(fresh)})" if len(fresh) > 1 else ""
+            self._celebrate(
+                "trophy",
+                tr("Osiągnięcie", "Achievement"),
                 tr(
-                    f"Osiągnięcie: {loc(fresh[-1].name, fresh[-1].en)}"
-                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% dochodu, +{GEM_ACHIEVEMENT} ✦)",
-                    f"Achievement: {loc(fresh[-1].name, fresh[-1].en)}"
-                    f" (+{int(ACHIEVEMENT_BONUS * 100)}% income, +{GEM_ACHIEVEMENT} ✦)",
-                )
+                    f"{loc(last.name, last.en)}{extra}"
+                    f" · +{int(ACHIEVEMENT_BONUS * 100)}% dochodu, +{GEM_ACHIEVEMENT} ✦",
+                    f"{loc(last.name, last.en)}{extra}"
+                    f" · +{int(ACHIEVEMENT_BONUS * 100)}% income, +{GEM_ACHIEVEMENT} ✦",
+                ),
             )
         # kilka kliknięć w jednej klatce to jedno odświeżenie, nie pięć;
         # zwykły klik monety nie wymusza go wcale — licznik i tak odświeża tick
@@ -11529,32 +11490,49 @@ class ClickerApp:
             return
         self.refresh()
 
+    def _celebrate(self, icon: str, title: str, detail: str = "") -> None:
+        """Krótka celebracja na arenie — rebirth i nowe osiągnięcia."""
+        card = getattr(self, "celebration", None)
+        if card is None:
+            return
+        try:
+            if card.winfo_exists():
+                card.show(icon, title, detail)
+        except tk.TclError:  # pragma: no cover - okno już zamknięte
+            return
+
     def _toast(self, text: str) -> None:
         if text:
             self._actions.append(time.strftime("%H:%M:%S") + " " + text)
             del self._actions[:-15]
-        set_text(self.toast_label, text)
+        set_text(self.toast_chip, text)
         self._toast_fade = 0.0
         if self.state.settings.get("animations", True):
+            self.toast_chip.set_fade(0.0)
             self.animator.track(
                 "toast", self._toast_fade_step, every_ms=FRAME_MS, owner=self.root, tag="app"
             )
         else:
             self.animator.stop("toast")
-            self.toast_label.configure(fg=GOLD_SOFT)
+            self.toast_chip.set_fade(1.0)
         if self._toast_job is not None:
             self.root.after_cancel(self._toast_job)
-        self._toast_job = self.root.after(3600, lambda: set_text(self.toast_label, ""))
+        self._toast_job = self.root.after(3600, self._clear_toast)
+
+    def _clear_toast(self) -> None:
+        self._toast_job = None
+        if self.toast_chip is not None:
+            self.toast_chip.set_text("")
 
     def _toast_fade_step(self, dt: float) -> bool:
         """Rozjaśnianie toastu w ~170 ms: jeden wpis zamiast łańcucha after()."""
-        label = self.toast_label
-        if label is None:
+        chip = self.toast_chip
+        if chip is None:
             return False
         self._toast_fade += dt
         ratio = min(1.0, self._toast_fade / 0.17)
         try:
-            label.configure(fg=mix(PANEL, GOLD_SOFT, ratio))
+            chip.set_fade(ratio)
         except tk.TclError:
             return False
         return ratio < 1.0
@@ -11602,8 +11580,7 @@ class ClickerApp:
             return
         gx, gy = self._arena_spot()
         self.golden_coin.place(x=gx, y=gy)
-        # Canvas.lift to tag_raise, więc podnosimy widget przez Misc.lift
-        tk.Misc.lift(self.golden_coin)
+        self.golden_coin.lift()
         self.golden_coin.start()
         self._golden_visible = True
         self._golden_hide_at = time.time() + GOLDEN_LIFETIME
@@ -11773,14 +11750,14 @@ class ClickerApp:
         return True
 
     def _tick_onboarding(self) -> None:
-        frame = getattr(self, "guide_frame", None)
-        if frame is None:
+        card = getattr(self, "guide_card", None)
+        if card is None:
             return
         step = self.state.onboard
         if step >= len(ONBOARD_STEPS):
             if self._guide_step != -1:
                 self._guide_step = -1
-                frame.grid_remove()
+                card.grid_remove()
             return
         if self._onboard_goal(step):
             self.state.onboard = step + 1
@@ -11791,20 +11768,19 @@ class ClickerApp:
         if self._guide_step != step:
             self._guide_step = step
             text_pl, text_en = ONBOARD_STEPS[step]
-            set_text(
-                self.guide_label,
+            card.set_text(
                 tr(
                     f"Krok {step + 1}/{len(ONBOARD_STEPS)}: {text_pl}",
                     f"Step {step + 1}/{len(ONBOARD_STEPS)}: {text_en}",
-                ),
+                )
             )
-            frame.grid()
+            card.grid()
 
     def _skip_onboarding(self) -> None:
         self.state.onboard = len(ONBOARD_STEPS)
         self._guide_step = -1
-        if getattr(self, "guide_frame", None) is not None:
-            self.guide_frame.grid_remove()
+        if getattr(self, "guide_card", None) is not None:
+            self.guide_card.grid_remove()
         save_state(self.state)
 
     # --- migawki zapisu ---
@@ -12060,6 +12036,11 @@ class ClickerApp:
         if self._celebration is not None:
             self._celebration._finish()
             self._celebration = None
+        self._cancel_cinematic_timer()
+        self._finish_cinematic()
+        if self._cinematic_stage is not None:
+            self._cinematic_stage.close()
+            self._cinematic_stage = None
         if self._toast_job is not None:
             self.root.after_cancel(self._toast_job)
             self._toast_job = None
@@ -12114,10 +12095,11 @@ class ClickerApp:
         self._snapshots_dialog = None
         self._help_dialog = None
         self.save_status = None
-        self.toast_label = None
+        self.toast_chip = None
+        self.celebration = None
         self.daily_button = None
-        self.guide_frame = None
-        self.guide_label = None
+        self.guide_card = None
+        self.goal_card = None
         self.daily_header = None
         self._daily_box = None
         self.avatar_canvas = None
@@ -12133,8 +12115,6 @@ class ClickerApp:
         self._banner_item = None
         self._banner_art = None
         self._background_art = None
-        self._logo_art = None
-        self._stars = []
         self._build()
         self._start_animations()
         self._select_tab(current)

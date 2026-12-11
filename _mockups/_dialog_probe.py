@@ -224,6 +224,33 @@ for win in toplevels():
     win.destroy()
 pump(0.2)
 
+# --- pomoc (F1) i okienka modalne na płycie ---
+app._show_help()
+pump(0.5)
+win = app._help_dialog
+check("pomoc: okno otwarte", bool(win and win.winfo_exists()))
+has_panel, rows = cards_in(win) if win is not None else (False, 0)
+check("pomoc: płyta DialogPanel", has_panel)
+check("pomoc: sześć wierszy skrótów", rows == 6, str(rows))
+if win is not None:
+    win.destroy()
+pump(0.3)
+check("pomoc: okno zapomniane", app._help_dialog is None)
+
+app._show_welcome(12500, 3600)
+pump(0.5)
+overlay = app._modal
+panel = None
+if overlay is not None and overlay.winfo_exists():
+    panels = [w for w in overlay.winfo_children() if isinstance(w, main.ui_rows.DialogPanel)]
+    panel = panels[0] if panels else None
+check("modal: płyta DialogPanel", panel is not None)
+pills = find_all(overlay, main.ui_rows.PillButton) if overlay is not None else []
+check("modal: pigułki zamiast BuyButton", len(pills) == 1, str(len(pills)))
+app._close_modal()
+pump(0.3)
+check("modal: zamknięty", app._modal is None)
+
 # --- pozostałe okna (sam montaż, bez sieci) ---
 for label, opener in (
     ("kopie zapisu", getattr(app, "_open_backups", None)),
