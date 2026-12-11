@@ -626,8 +626,8 @@ ONBOARD_STEPS: tuple[tuple[str, str], ...] = (
 WINDOW_W = 1130
 WINDOW_H = 790
 
-GAME_VERSION = "2.9.0"
-BUILD_DATE = "2026-12-08"
+GAME_VERSION = "2.9.1"
+BUILD_DATE = "2026-12-11"
 # Adres version.json z opisem najnowszego wydania (np. GitHub Releases).
 UPDATE_FEED = (
     "https://github.com/Trzepak48/aurumfall/releases/latest/download/version.json"
