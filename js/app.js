@@ -398,7 +398,7 @@ function initTrailer(sound) {
 function initDownload() {
   document.addEventListener("click", (event) => {
     if (event.button !== 0) return;
-    const link = event.target.closest('a[href*="/releases/latest/download/Aurumfall.zip"]');
+    const link = event.target.closest('a[href*="/releases/latest/download/Aurumfall.exe"]');
     if (!link) return;
     toast(t("download.started"), false, 9000);
   });
