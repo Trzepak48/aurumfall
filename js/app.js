@@ -171,7 +171,6 @@ function initHero() {
   if (!canvas) return;
   try {
     const ok = initHeroScene(canvas);
-    document.body.classList.toggle("webgl-ready", Boolean(ok));
     if (!ok) {
       canvas.classList.remove("hero-canvas-ready");
       document.body.classList.remove("webgl-ready");

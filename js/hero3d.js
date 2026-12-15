@@ -49,7 +49,7 @@ function atmosphereMaterial(color, power = 3.2, strength = 0.8) {
   return new THREE.ShaderMaterial({
     transparent: true,
     blending: THREE.AdditiveBlending,
-    side: THREE.BackSide,
+    side: THREE.FrontSide,
     depthWrite: false,
     uniforms: {
       uColor: { value: new THREE.Color(color) },
@@ -73,7 +73,8 @@ function atmosphereMaterial(color, power = 3.2, strength = 0.8) {
       varying vec3 vNormal;
       varying vec3 vView;
       void main() {
-        float rim = pow(1.0 - max(dot(vNormal, vView), 0.0), uPower);
+        float d = clamp(dot(normalize(vNormal), normalize(vView)), 0.0, 1.0);
+        float rim = pow(1.0 - d, uPower) * smoothstep(0.0, 0.3, d);
         gl_FragColor = vec4(uColor, rim * uStrength);
       }
     `,
@@ -226,7 +227,17 @@ function planet(radius, color, segments) {
   return new THREE.Mesh(new THREE.SphereGeometry(radius, segments, segments), material);
 }
 
-export function initHeroScene(canvas) {
+// Podswietla nocna strone mapą planety, zeby planety nie byly czarne.
+function liftShadow(mesh, map, intensity = 0.22) {
+  mesh.material.map = map;
+  mesh.material.emissiveMap = map;
+  mesh.material.emissive = new THREE.Color(0xffffff);
+  mesh.material.emissiveIntensity = intensity;
+  mesh.material.color.set(0xffffff);
+  mesh.material.needsUpdate = true;
+}
+
+export function initHeroScene(canvas, onReady) {
   if (!canvas || !supportsWebGL()) return false;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const low =
@@ -287,9 +298,27 @@ export function initHeroScene(canvas) {
   sun.scale.setScalar(19);
   scene.add(sun);
 
+  let pending = 0;
+  let revealed = false;
+  const reveal = () => {
+    if (revealed) return;
+    revealed = true;
+    canvas.classList.add("hero-canvas-ready");
+    document.body.classList.add("webgl-ready");
+    document.body.classList.remove("no-webgl");
+    if (typeof onReady === "function") onReady();
+  };
   const loader = new THREE.TextureLoader();
   const texture = (url, repeat = true) => {
-    const map = loader.load(url);
+    pending += 1;
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      pending -= 1;
+      if (pending === 0) reveal();
+    };
+    const map = loader.load(url, done, undefined, done);
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     if (repeat) map.wrapS = THREE.RepeatWrapping;
@@ -302,10 +331,9 @@ export function initHeroScene(canvas) {
   earth.rotation.z = 0.38;
   earth.rotation.y = 1.2;
   const earthMap = texture("assets/space/earth.jpg");
-  earth.material.map = earthMap;
-  earth.material.needsUpdate = true;
+  liftShadow(earth, earthMap, 0.3);
   scene.add(earth);
-  const earthGlow = new THREE.Mesh(new THREE.SphereGeometry(2.52, segments, segments), atmosphereMaterial(0x4ca4ff, 3.4, 0.9));
+  const earthGlow = new THREE.Mesh(new THREE.SphereGeometry(2.66, segments, segments), atmosphereMaterial(0x4ca4ff, 3.4, 0.9));
   earthGlow.position.copy(earth.position);
   scene.add(earthGlow);
 
@@ -314,9 +342,7 @@ export function initHeroScene(canvas) {
   saturnGroup.rotation.z = -0.28;
   const saturn = planet(2.75, 0xe8c58e, segments);
   const saturnMap = texture("assets/space/saturn.jpg");
-  saturn.material.map = saturnMap;
-  saturn.material.color.set(0xf2d39b);
-  saturn.material.needsUpdate = true;
+  liftShadow(saturn, saturnMap, 0.2);
   saturn.rotation.x = 0.32;
   saturnGroup.add(saturn);
   const ringMap = texture("assets/space/saturn_ring.png", false);
@@ -336,8 +362,8 @@ export function initHeroScene(canvas) {
   saturnGroup.add(ring);
   scene.add(saturnGroup);
   const saturnGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(2.92, segments, segments),
-    atmosphereMaterial(0xffb85c, 3.6, 0.45),
+    new THREE.SphereGeometry(3.08, segments, segments),
+    atmosphereMaterial(0xffb85c, 3.6, 0.5),
   );
   saturnGlow.position.copy(saturnGroup.position);
   scene.add(saturnGlow);
@@ -346,12 +372,11 @@ export function initHeroScene(canvas) {
   mars.position.set(1.45, 3.35, -13.5);
   mars.rotation.z = 0.22;
   const marsMap = texture("assets/space/mars.jpg");
-  mars.material.map = marsMap;
-  mars.material.needsUpdate = true;
+  liftShadow(mars, marsMap, 0.24);
   scene.add(mars);
   const marsGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(1.72, segments, segments),
-    atmosphereMaterial(0xff8d57, 3.2, 0.35),
+    new THREE.SphereGeometry(1.84, segments, segments),
+    atmosphereMaterial(0xff8d57, 3.2, 0.45),
   );
   marsGlow.position.copy(mars.position);
   scene.add(marsGlow);
@@ -359,8 +384,7 @@ export function initHeroScene(canvas) {
   const moon = planet(0.64, 0xbfc4cf, low ? 24 : 36);
   moon.position.set(-1.85, -2.75, -4.2);
   const moonMap = texture("assets/space/moon.jpg");
-  moon.material.map = moonMap;
-  moon.material.needsUpdate = true;
+  liftShadow(moon, moonMap, 0.18);
   scene.add(moon);
 
   // Pas asteroid: niski wielokat, setki instancji, ale tylko kilka tysiecy trojkatow.
@@ -507,6 +531,7 @@ export function initHeroScene(canvas) {
   updateRocks(0);
   renderFrame(0);
   start();
-  canvas.classList.add("hero-canvas-ready");
+  if (pending === 0) reveal();
+  window.setTimeout(reveal, 6000);
   return true;
 }
