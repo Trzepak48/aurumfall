@@ -240,11 +240,10 @@ function liftShadow(mesh, map, intensity = 0.22) {
 export function initHeroScene(canvas, onReady) {
   if (!canvas || !supportsWebGL()) return false;
   const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-  // Reduced motion sluzy tylko do ograniczenia parallaxu i jakosci.
-  // Planety, gwiazdy i asteroidy animuja sie zawsze.
-  let reducedMotion = motionQuery.matches;
+  // Reduced motion sluzy tylko do wyboru lżejszej jakosci grafiki.
+  // Planety, gwiazdy, asteroidy i ruch za kursorem dzialaja zawsze.
   const low =
-    reducedMotion ||
+    motionQuery.matches ||
     window.innerWidth < 780 ||
     (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
     (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
@@ -421,7 +420,7 @@ export function initHeroScene(canvas, onReady) {
 
   let pointerX = 0;
   let pointerY = 0;
-  let scrollShift = 0;
+  let scrollShift = Math.min(1, window.scrollY / Math.max(1, window.innerHeight));
   let visible = !document.hidden;
   let inView = true;
   let rafId = 0;
@@ -509,28 +508,25 @@ export function initHeroScene(canvas, onReady) {
     camera.lookAt(0, 0, 0);
   }
 
-  function onMotionChange(event) {
-    reducedMotion = Boolean(event.matches);
-    if (reducedMotion) resetCamera();
-  }
-  if (typeof motionQuery.addEventListener === "function") {
-    motionQuery.addEventListener("change", onMotionChange);
-  } else if (typeof motionQuery.addListener === "function") {
-    motionQuery.addListener(onMotionChange);
-  }
-
   window.addEventListener("resize", () => {
     resize();
   });
-  window.addEventListener("pointermove", (event) => {
-    if (reducedMotion) return;
+  // Ruch planet za kursorem i scroll dziala dla kazdego, niezaleznie od
+  // systemowego ustawienia "ogranicz animacje".
+  const trackPointer = (event) => {
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     const width = window.innerWidth || 1;
     const height = window.innerHeight || 1;
-    pointerX = (event.clientX / width - 0.5) * 2;
-    pointerY = -(event.clientY / height - 0.5) * 2;
+    pointerX = Math.max(-1, Math.min(1, (event.clientX / width - 0.5) * 2));
+    pointerY = Math.max(-1, Math.min(1, -(event.clientY / height - 0.5) * 2));
+  };
+  window.addEventListener("pointermove", trackPointer, { passive: true });
+  window.addEventListener("mousemove", trackPointer, { passive: true });
+  window.addEventListener("touchmove", (event) => {
+    const touch = event.touches && event.touches[0];
+    if (touch) trackPointer(touch);
   }, { passive: true });
   window.addEventListener("scroll", () => {
-    if (reducedMotion) return;
     scrollShift = Math.min(1, window.scrollY / Math.max(1, window.innerHeight));
   }, { passive: true });
   document.addEventListener("visibilitychange", () => {
