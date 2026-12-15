@@ -51,6 +51,7 @@
     <symbol id="i-discord" viewBox="0 0 24 24"><path d="M18.8 6.2A15 15 0 0 0 15 5l-.5 1a12.5 12.5 0 0 0-5 0L9 5a15 15 0 0 0-3.8 1.2C2.7 10.2 2 14 2.3 17.7A15 15 0 0 0 7 20l1-1.5a10 10 0 0 1-1.7-.8l.4-.3a10.8 10.8 0 0 0 10.6 0l.4.3-1.7.8L17 20a15 15 0 0 0 4.7-2.3c.4-4.3-.6-8-2.9-11.5ZM8.7 15.2c-1 0-1.9-.9-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm6.6 0c-1 0-1.9-.9-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></symbol>
     <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 2.8a9.3 9.3 0 0 0-2.9 18.1c.5.1.7-.2.7-.5v-1.8c-2.6.6-3.1-1.1-3.1-1.1-.4-1.1-1-1.3-1-1.3-.8-.6.1-.6.1-.6.9.1 1.4 1 1.4 1 .8 1.4 2.1 1 2.6.8.1-.6.3-1 .6-1.2-2.1-.2-4.2-1-4.2-4.6 0-1 .4-1.9 1-2.5-.1-.2-.4-1.2.1-2.5 0 0 .8-.3 2.6 1a9 9 0 0 1 4.7 0c1.8-1.3 2.6-1 2.6-1 .5 1.3.2 2.3.1 2.5.6.6 1 1.5 1 2.5 0 3.6-2.2 4.4-4.2 4.6.3.3.6.9.6 1.8v2.7c0 .3.2.6.7.5A9.3 9.3 0 0 0 12 2.8Z"/></symbol>
     <symbol id="i-tiktok" viewBox="0 0 24 24"><path d="M14.2 3c.3 2.3 1.6 3.7 3.8 4v2.7a6.7 6.7 0 0 1-3.7-1.2v5.8a5.7 5.7 0 1 1-5.7-5.7c.4 0 .7 0 1 .1v2.8a3 3 0 1 0 2 2.8V3h2.6Z"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.3 5.6 14a4.6 4.6 0 0 1 0-6.5 4.6 4.6 0 0 1 6.4 0 4.6 4.6 0 0 1 6.4 0 4.6 4.6 0 0 1 0 6.5L12 20.3Z"/></symbol>
   </svg>
 
   <header class="site-header" id="site-header">
@@ -148,8 +149,8 @@
 
           <div class="trailer-layout">
             <div class="trailer-frame reveal">
-              <video id="trailer-video" poster="./assets/img/trailer-poster.jpg" preload="none" playsinline controls controlslist="nodownload">
-                <source src="./assets/video/trailer.mp4" type="video/mp4">
+              <video id="trailer-video" poster="./assets/img/trailer-poster-pl.jpg" preload="none" playsinline controls controlslist="nodownload">
+                <source src="./assets/video/trailer-pl.mp4" type="video/mp4">
               </video>
               <button class="trailer-play" id="trailer-play" type="button" aria-label="Odtwórz trailer">
                 <span class="play-circle"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
@@ -346,6 +347,11 @@
                   <span><strong data-i18n="community.github">Kod i wydania na GitHub</strong><small>Trzepak48/aurumfall</small></span>
                   <svg class="icon social-arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
                 </a>
+                <a class="social-card social-card-tipply reveal" href="https://tipply.pl/@aurumfall" target="_blank" rel="noopener">
+                  <svg class="icon" aria-hidden="true"><use href="#i-heart"></use></svg>
+                  <span><strong data-i18n="community.tipply">Wspieraj na Tipply</strong><small data-i18n="community.tipplyNote">Tylko opcjonalna darowizna — gra jest darmowa</small></span>
+                  <svg class="icon social-arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+                </a>
               </div>
             </div>
           </div>
@@ -479,6 +485,7 @@
         <a href="https://discord.gg/j5yNeBjNDJ" target="_blank" rel="noopener">Discord</a>
         <a href="https://www.tiktok.com/@aurumfall" target="_blank" rel="noopener">TikTok</a>
         <a href="https://github.com/Trzepak48/aurumfall" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://tipply.pl/@aurumfall" target="_blank" rel="noopener" data-i18n="footer.tipply">Tipply (opcjonalna darowizna)</a>
         <a href="#stats" data-i18n="nav.stats">Statystyki</a>
       </div>
       <div class="footer-column">

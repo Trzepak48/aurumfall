@@ -884,6 +884,8 @@ svg { display: block; }
 .social-card strong { font-size: 0.78rem; font-weight: 600; line-height: 1.3; }
 .social-card small { color: var(--dim); font-family: var(--font-mono); font-size: 0.62rem; }
 .social-card .social-arrow { width: 15px; height: 15px; margin-left: auto; color: var(--dim); }
+.social-card-tipply { grid-column: 1 / -1; border-color: var(--line-gold); background: linear-gradient(120deg, rgba(232, 184, 90, 0.09), var(--surface) 58%); }
+.social-card-tipply small { margin-top: 3px; color: var(--muted); font-family: var(--font-body); font-size: 0.7rem; line-height: 1.45; }
 
 /* Help */
 .help-section { background: #05070d; }

@@ -1,4 +1,4 @@
-import { GALLERY } from "./data.js";
+import { GALLERY, TRAILER } from "./data.js";
 import {
   applyTranslations, getLang, pick, setLang, t,
 } from "./i18n.js";
@@ -59,6 +59,7 @@ function initLanguage(sound) {
     applyTranslations();
     updateMeta();
     updateLangUi();
+    updateTrailerLanguage();
     renderStaticSections();
     rerenderStats();
     rerenderUpdates();
@@ -316,7 +317,7 @@ function openLightbox(startIndex) {
       <div class="lightbox-inner">
         <button class="lightbox-close" type="button" data-lightbox-close aria-label="${escapeHtml(t("gameplay.gallery.close"))}">${icon("close")}</button>
         <button class="lightbox-nav lightbox-prev" type="button" data-lightbox-prev aria-label="${escapeHtml(t("gameplay.gallery.prev"))}">${icon("chevron-left")}</button>
-        <img src="./${escapeHtml(item.src)}" alt="${escapeHtml(pick(item.alt))}" width="1600" height="900">
+        <img src="./${escapeHtml(pick(item.src))}" alt="${escapeHtml(pick(item.alt))}" width="1600" height="900">
         <button class="lightbox-nav lightbox-next" type="button" data-lightbox-next aria-label="${escapeHtml(t("gameplay.gallery.next"))}">${icon("chevron-right")}</button>
         <p class="lightbox-caption">${escapeHtml(caption)} <span>· ${index + 1} / ${GALLERY.length}</span></p>
       </div>`;
@@ -335,6 +336,24 @@ function openLightbox(startIndex) {
 }
 
 /* ---------------- Trailer ---------------- */
+
+function updateTrailerLanguage() {
+  const video = document.getElementById("trailer-video");
+  const play = document.getElementById("trailer-play");
+  if (!video) return;
+  const media = TRAILER[getLang()] || TRAILER.pl;
+  const source = video.querySelector("source");
+  if (!source) return;
+  const nextSrc = `./${media.src}`;
+  const nextPoster = `./${media.poster}`;
+  if (play) play.setAttribute("aria-label", t("gameplay.trailer.play"));
+  if (source.getAttribute("src") === nextSrc && video.getAttribute("poster") === nextPoster) return;
+  video.pause();
+  source.setAttribute("src", nextSrc);
+  video.setAttribute("poster", nextPoster);
+  if (play) play.classList.remove("is-hidden");
+  video.load();
+}
 
 function initTrailer(sound) {
   const video = document.getElementById("trailer-video");
@@ -544,6 +563,7 @@ async function safeRenderRoute() {
 function boot() {
   applyTranslations();
   updateMeta();
+  updateTrailerLanguage();
   renderStaticSections();
   setupReveal();
 

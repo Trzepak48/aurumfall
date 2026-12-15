@@ -28,7 +28,7 @@ function renderGallery() {
   if (!root) return;
   root.innerHTML = GALLERY.map((item, index) => `
     <button class="gallery-item reveal" type="button" data-gallery-index="${index}" aria-label="${escapeHtml(pick(item.alt))}">
-      <img src="./${item.src}" alt="${escapeHtml(pick(item.alt))}" loading="lazy" decoding="async" width="1600" height="900">
+      <img src="./${pick(item.src)}" alt="${escapeHtml(pick(item.alt))}" loading="lazy" decoding="async" width="1600" height="900">
       <span class="gallery-caption">${escapeHtml(t(`gameplay.gallery.${item.key}`))}</span>
     </button>
   `).join("");

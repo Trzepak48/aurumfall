@@ -324,25 +324,41 @@ async function loadReleases() {
   }
 }
 
+function looksEnglish(text) {
+  const sample = String(text || "");
+  if (/[ąćęłńóśźż]/i.test(sample)) return false;
+  if (/\b(what's new|what's changed|english)\b/i.test(sample)) return true;
+  return /\b(the|and|with|for|from|new|added|fixed|changed|player|game|you|your|this|release)\b/i.test(sample);
+}
+
+function releaseTitle(release, lang, version) {
+  const name = String((release && release.name) || "").trim();
+  if (!name) return `Aurumfall ${version}`;
+  if (lang === "pl") return name;
+  return looksEnglish(name) ? name : `Aurumfall ${version}`;
+}
+
 function pickReleaseBody(body, lang) {
   const text = String(body || "").replace(/\r\n/g, "\n").trim();
   if (!text) return "";
   const lines = text.split("\n");
   const enHeading = lines.findIndex((line) => /^##\s+(What's new|What's changed|English)/i.test(line.trim()));
   const plHeading = lines.findIndex((line) => /^##\s+(Co nowego|Zmiany|Polski)/i.test(line.trim()));
+  let result = text;
   if (enHeading > 0) {
-    return lang === "pl"
+    result = lang === "pl"
       ? lines.slice(0, enHeading).join("\n").trim()
       : lines.slice(enHeading + 1).join("\n").trim();
+  } else if (plHeading >= 0 && lang === "pl") {
+    result = lines.slice(plHeading + 1).join("\n").trim();
+  } else {
+    const parts = text.split(/\n---+\n?/);
+    if (parts.length > 1) {
+      result = lang === "pl" ? parts[0].trim() : parts.slice(1).join("\n").trim();
+    }
   }
-  if (plHeading >= 0 && lang === "pl") {
-    return lines.slice(plHeading + 1).join("\n").trim();
-  }
-  const parts = text.split(/\n---+\n?/);
-  if (parts.length > 1) {
-    return lang === "pl" ? parts[0].trim() : parts.slice(1).join("\n").trim();
-  }
-  return text;
+  if (lang === "en" && !looksEnglish(result)) return "";
+  return result;
 }
 
 function formatReleaseBody(raw, lang) {
@@ -406,9 +422,9 @@ function renderReleases() {
     <div class="release-feature">
       <div class="release-main">
         <span class="release-tag">${icon("sparkle")} ${escapeHtml(t("updates.latest"))} · ${escapeHtml(version)}</span>
-        <h3 class="release-version">${escapeHtml(latest.name || `Aurumfall ${version}`)}</h3>
+        <h3 class="release-version">${escapeHtml(releaseTitle(latest, lang, version))}</h3>
         <p class="release-date">${escapeHtml(t("updates.published", { date: formatReleaseDate(latest.published_at) }))}</p>
-        <div class="release-body">${bodyHtml || `<p>${escapeHtml(t("updates.empty"))}</p>`}</div>
+        <div class="release-body">${bodyHtml || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}</div>
       </div>
       <aside class="release-side">
         <div>
@@ -432,11 +448,11 @@ function renderReleases() {
     return `
       <details class="release-item">
         <summary>
-          <span class="release-item-title">${escapeHtml(release.name || `Aurumfall ${relVersion}`)} <span>v${escapeHtml(relVersion)}</span></span>
+          <span class="release-item-title">${escapeHtml(releaseTitle(release, lang, relVersion))} <span>v${escapeHtml(relVersion)}</span></span>
           <span class="release-item-title"><span>${escapeHtml(formatReleaseDate(release.published_at))}</span></span>
         </summary>
         <div class="release-item-body">
-          ${relBody || `<p>${escapeHtml(t("updates.empty"))}</p>`}
+          ${relBody || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}
           <div class="release-actions">
             <a class="btn btn-ghost btn-sm" href="${DOWNLOAD_URL}" target="_blank" rel="noopener">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
             <a class="btn btn-ghost btn-sm" href="${escapeHtml(relUrl)}" target="_blank" rel="noopener">${icon("external")}<span>${escapeHtml(t("updates.viewGithub"))}</span></a>

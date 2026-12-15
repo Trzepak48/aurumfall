@@ -91,13 +91,18 @@ export const ACHIEVEMENTS = [
 ];
 
 export const GALLERY = [
-  { src: "assets/img/gameplay-aurum.webp", key: "aurum", alt: { pl: "Świat Aurumfall w grze", en: "Aurumfall world in game" } },
-  { src: "assets/img/gameplay-worlds.webp", key: "worlds", alt: { pl: "Mapa światów w grze", en: "World map in game" } },
-  { src: "assets/img/gameplay-quests.webp", key: "quests", alt: { pl: "Questy w grze", en: "Quests in game" } },
-  { src: "assets/img/gameplay-daily.webp", key: "daily", alt: { pl: "Nagroda dzienna w grze", en: "Daily reward in game" } },
-  { src: "assets/img/gameplay-stats.webp", key: "stats", alt: { pl: "Statystyki gracza w grze", en: "Player stats in game" } },
-  { src: "assets/img/gameplay-cosmetics.webp", key: "cosmetics", alt: { pl: "Sklep kosmetyczny w grze", en: "Cosmetics shop in game" } },
+  { src: { pl: "assets/img/gameplay-aurum.webp", en: "assets/img/gameplay-aurum-en.webp" }, key: "aurum", alt: { pl: "Świat Aurumfall w grze", en: "Aurumfall world in game" } },
+  { src: { pl: "assets/img/gameplay-worlds.webp", en: "assets/img/gameplay-worlds-en.webp" }, key: "worlds", alt: { pl: "Mapa światów w grze", en: "World map in game" } },
+  { src: { pl: "assets/img/gameplay-quests.webp", en: "assets/img/gameplay-quests-en.webp" }, key: "quests", alt: { pl: "Questy w grze", en: "Quests in game" } },
+  { src: { pl: "assets/img/gameplay-daily.webp", en: "assets/img/gameplay-daily-en.webp" }, key: "daily", alt: { pl: "Nagroda dzienna w grze", en: "Daily reward in game" } },
+  { src: { pl: "assets/img/gameplay-stats.webp", en: "assets/img/gameplay-stats-en.webp" }, key: "stats", alt: { pl: "Statystyki gracza w grze", en: "Player stats in game" } },
+  { src: { pl: "assets/img/gameplay-cosmetics.webp", en: "assets/img/gameplay-cosmetics-en.webp" }, key: "cosmetics", alt: { pl: "Sklep kosmetyczny w grze", en: "Cosmetics shop in game" } },
 ];
+
+export const TRAILER = {
+  pl: { src: "assets/video/trailer-pl.mp4", poster: "assets/img/trailer-poster-pl.jpg" },
+  en: { src: "assets/video/trailer-en.mp4", poster: "assets/img/trailer-poster-en.jpg" },
+};
 
 export const MECHANICS = [
   { key: "click", icon: "click" },
