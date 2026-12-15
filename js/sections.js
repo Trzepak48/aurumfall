@@ -82,11 +82,16 @@ function renderFaq() {
   const root = document.getElementById("faq-list");
   if (!root) return;
   let html = "";
-  for (let i = 1; i <= 9; i++) {
+  for (let i = 1; ; i++) {
+    const key = `faq.q${i}`;
+    const question = t(key);
+    if (question === key) break;
+    const answerKey = `faq.a${i}`;
+    const answer = t(answerKey);
     html += `
       <details class="faq-item reveal">
-        <summary>${escapeHtml(t(`faq.q${i}`))}</summary>
-        <div class="faq-answer">${escapeHtml(t(`faq.a${i}`))}</div>
+        <summary>${escapeHtml(question)}</summary>
+        <div class="faq-answer">${escapeHtml(answer === answerKey ? "" : answer)}</div>
       </details>
     `;
   }
