@@ -239,9 +239,12 @@ function liftShadow(mesh, map, intensity = 0.22) {
 
 export function initHeroScene(canvas, onReady) {
   if (!canvas || !supportsWebGL()) return false;
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  // Reduced motion sluzy tylko do ograniczenia parallaxu i jakosci.
+  // Planety, gwiazdy i asteroidy animuja sie zawsze.
+  let reducedMotion = motionQuery.matches;
   const low =
-    reduceMotion ||
+    reducedMotion ||
     window.innerWidth < 780 ||
     (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) ||
     (navigator.deviceMemory && navigator.deviceMemory <= 4) ||
@@ -419,11 +422,12 @@ export function initHeroScene(canvas, onReady) {
   let pointerX = 0;
   let pointerY = 0;
   let scrollShift = 0;
-  let visible = true;
+  let visible = !document.hidden;
   let inView = true;
   let rafId = 0;
   let startTime = performance.now();
   let elapsed = 0;
+  let contextLost = false;
 
   function resize() {
     const parent = canvas.parentElement || canvas;
@@ -477,55 +481,95 @@ export function initHeroScene(canvas, onReady) {
     renderer.render(scene, camera);
   }
 
+  function stopLoop() {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
   function loop(now) {
-    if (!visible || !inView) return;
-    const time = reduceMotion ? 0 : (now - startTime) / 1000;
+    rafId = 0;
+    if (!visible || !inView || contextLost) return;
+    const time = Math.max(0, (now - startTime) / 1000);
     renderFrame(time);
-    if (!reduceMotion) rafId = requestAnimationFrame(loop);
+    if (visible && inView && !contextLost) rafId = requestAnimationFrame(loop);
   }
 
   function start() {
-    if (rafId) cancelAnimationFrame(rafId);
-    rafId = 0;
-    if (reduceMotion) {
-      renderFrame(0);
-    } else if (visible && inView) {
-      rafId = requestAnimationFrame(loop);
-    }
+    stopLoop();
+    if (contextLost || !visible || !inView) return;
+    startTime = performance.now() - elapsed * 1000;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function resetCamera() {
+    pointerX = 0;
+    pointerY = 0;
+    scrollShift = 0;
+    camera.position.copy(baseCamera);
+    camera.lookAt(0, 0, 0);
+  }
+
+  function onMotionChange(event) {
+    reducedMotion = Boolean(event.matches);
+    if (reducedMotion) resetCamera();
+  }
+  if (typeof motionQuery.addEventListener === "function") {
+    motionQuery.addEventListener("change", onMotionChange);
+  } else if (typeof motionQuery.addListener === "function") {
+    motionQuery.addListener(onMotionChange);
   }
 
   window.addEventListener("resize", () => {
     resize();
-    if (reduceMotion) renderFrame(0);
   });
   window.addEventListener("pointermove", (event) => {
-    if (reduceMotion) return;
+    if (reducedMotion) return;
     const width = window.innerWidth || 1;
     const height = window.innerHeight || 1;
     pointerX = (event.clientX / width - 0.5) * 2;
     pointerY = -(event.clientY / height - 0.5) * 2;
   }, { passive: true });
   window.addEventListener("scroll", () => {
-    if (reduceMotion) return;
+    if (reducedMotion) return;
     scrollShift = Math.min(1, window.scrollY / Math.max(1, window.innerHeight));
   }, { passive: true });
   document.addEventListener("visibilitychange", () => {
-    visible = !document.hidden;
-    if (visible && inView) start();
-    else if (rafId) cancelAnimationFrame(rafId);
-    rafId = 0;
+    if (document.hidden) {
+      visible = false;
+      stopLoop();
+      return;
+    }
+    visible = inView;
+    start();
   });
   if ("IntersectionObserver" in window) {
     const observer = new IntersectionObserver((entries) => {
-      const entry = entries[0];
-      inView = entry.isIntersecting;
+      const entry = entries[entries.length - 1];
+      inView = Boolean(entry && entry.isIntersecting);
       visible = inView && !document.hidden;
       if (visible) start();
-      else if (rafId) cancelAnimationFrame(rafId);
-      rafId = 0;
+      else stopLoop();
     }, { threshold: 0.02 });
     observer.observe(canvas);
   }
+
+  // Utrata kontekstu WebGL: pokazujemy statyczne tlo i wracamy po odzyskaniu.
+  canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    contextLost = true;
+    stopLoop();
+    canvas.classList.remove("hero-canvas-ready");
+    document.body.classList.remove("webgl-ready");
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    contextLost = false;
+    resize();
+    renderFrame(elapsed);
+    canvas.classList.add("hero-canvas-ready");
+    document.body.classList.add("webgl-ready");
+    document.body.classList.remove("no-webgl");
+    start();
+  });
 
   resize();
   updateRocks(0);

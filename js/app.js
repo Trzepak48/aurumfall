@@ -174,10 +174,12 @@ function initHero() {
     if (!ok) {
       canvas.classList.remove("hero-canvas-ready");
       document.body.classList.remove("webgl-ready");
+      document.body.classList.add("no-webgl");
     }
   } catch (error) {
     canvas.classList.remove("hero-canvas-ready");
     document.body.classList.remove("webgl-ready");
+    document.body.classList.add("no-webgl");
   }
 }
 
