@@ -161,8 +161,6 @@ export default {
   "updates.new": "NOWE",
   "updates.changed": "ZMIANY",
   "updates.fixed": "POPRAWKI",
-  "updates.assets": "Pliki wydania",
-  "updates.latestVersion": "Najnowsza wersja",
   "updates.sections": "Zmiany w wydaniu",
 
   "download.eyebrow": "05 / Pobieranie",

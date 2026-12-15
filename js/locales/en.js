@@ -161,8 +161,6 @@ export default {
   "updates.new": "NEW",
   "updates.changed": "CHANGED",
   "updates.fixed": "FIXED",
-  "updates.assets": "Release assets",
-  "updates.latestVersion": "Latest version",
   "updates.sections": "Changes in this release",
 
   "download.eyebrow": "05 / Download",

@@ -400,7 +400,7 @@ function renderReleases() {
   const list = document.getElementById("releases-list");
   if (!featured || !list) return;
   if (releases.loading) {
-    featured.innerHTML = `<div class="release-feature"><div class="release-main"><span class="skeleton" style="width:100px;height:18px;margin-bottom:16px"></span><span class="skeleton" style="width:55%;height:34px;margin-bottom:12px"></span><span class="skeleton" style="width:70%;height:12px;margin-bottom:20px"></span><span class="skeleton" style="width:100%;height:13px;margin-bottom:8px"></span><span class="skeleton" style="width:92%;height:13px;margin-bottom:8px"></span><span class="skeleton" style="width:70%;height:13px"></span></div><div class="release-side"><span class="skeleton" style="width:60%;height:14px"></span><span class="skeleton" style="width:100%;height:80px"></span></div></div>`;
+    featured.innerHTML = `<div class="release-feature"><div class="release-main"><span class="skeleton" style="width:100px;height:18px;margin-bottom:16px"></span><span class="skeleton" style="width:55%;height:34px;margin-bottom:12px"></span><span class="skeleton" style="width:70%;height:12px;margin-bottom:20px"></span><span class="skeleton" style="width:100%;height:13px;margin-bottom:8px"></span><span class="skeleton" style="width:92%;height:13px;margin-bottom:8px"></span><span class="skeleton" style="width:70%;height:13px"></span></div></div>`;
     list.innerHTML = "";
     return;
   }
@@ -416,8 +416,6 @@ function renderReleases() {
   const version = String(latest.tag_name || latest.name || FALLBACK_VERSION).replace(/^v/i, "");
   updateVersionLabels(version);
   const bodyHtml = formatReleaseBody(latest.body, lang);
-  const assets = Array.isArray(latest.assets) ? latest.assets : [];
-  const releaseUrl = safeGithubUrl(latest.html_url);
   featured.innerHTML = `
     <div class="release-feature">
       <div class="release-main">
@@ -426,20 +424,6 @@ function renderReleases() {
         <p class="release-date">${escapeHtml(t("updates.published", { date: formatReleaseDate(latest.published_at) }))}</p>
         <div class="release-body">${bodyHtml || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}</div>
       </div>
-      <aside class="release-side">
-        <div>
-          <div class="release-side-title">${escapeHtml(t("updates.latestVersion"))}</div>
-          <div class="release-version" style="margin-top:6px">${escapeHtml(version)}</div>
-          <div class="release-side-title" style="margin-top:18px">${escapeHtml(t("updates.assets"))}</div>
-          <div class="release-assets">
-            ${assets.map((asset) => `<div class="release-asset"><strong>${escapeHtml(asset.name || "")}</strong><span>${escapeHtml(formatBytes(asset.size))}</span></div>`).join("") || `<div class="release-asset"><strong>Aurumfall.exe</strong></div>`}
-          </div>
-        </div>
-        <div class="release-actions">
-          <a class="btn btn-gold" href="${DOWNLOAD_URL}">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
-          <a class="btn btn-ghost" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener">${icon("external")}<span>${escapeHtml(t("updates.viewGithub"))}</span></a>
-        </div>
-      </aside>
     </div>`;
   list.innerHTML = items.slice(1).map((release) => {
     const relVersion = String(release.tag_name || release.name || "").replace(/^v/i, "");
@@ -460,14 +444,6 @@ function renderReleases() {
         </div>
       </details>`;
   }).join("");
-}
-
-function formatBytes(value) {
-  const size = Number(value) || 0;
-  if (!size) return "";
-  if (size >= 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
-  if (size >= 1024) return `${(size / 1024).toFixed(0)} KB`;
-  return `${size} B`;
 }
 
 export function rerenderUpdates() {

@@ -818,9 +818,8 @@ svg { display: block; }
 /* Updates */
 .updates-section { background: #05070d; }
 .featured-release { border: 1px solid var(--line-gold); border-radius: var(--radius-lg); background: radial-gradient(600px 260px at 0% 0%, rgba(232, 184, 90, 0.12), transparent 65%), var(--surface); overflow: hidden; }
-.release-feature { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 0; }
+.release-feature { display: grid; grid-template-columns: 1fr; gap: 0; }
 .release-main { padding: 32px; }
-.release-side { padding: 32px; border-left: 1px solid var(--line); background: rgba(255, 255, 255, 0.018); display: flex; flex-direction: column; justify-content: space-between; gap: 20px; }
 .release-tag { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 5px 11px; border: 1px solid var(--line-gold); border-radius: 999px; background: var(--gold-dim); color: var(--gold-bright); font-family: var(--font-mono); font-size: 0.65rem; letter-spacing: 0.1em; text-transform: uppercase; }
 .release-version { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; margin: 0 0 8px; font-size: clamp(1.7rem, 3vw, 2.4rem); }
 .release-version span { color: var(--dim); font-family: var(--font-mono); font-size: 0.7rem; font-weight: 400; letter-spacing: 0; }
@@ -831,10 +830,6 @@ svg { display: block; }
 .release-body ul { margin: 0 0 12px; padding-left: 18px; }
 .release-body li { margin-bottom: 5px; }
 .release-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
-.release-assets { display: grid; gap: 8px; margin-top: 14px; }
-.release-asset { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(0, 0, 0, 0.16); font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted); }
-.release-asset strong { color: var(--text-soft); font-weight: 500; }
-.release-side-title { color: var(--dim); font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.1em; text-transform: uppercase; }
 .releases-list { display: grid; gap: 12px; }
 .release-item { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
 .release-item summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 18px 22px; cursor: pointer; list-style: none; }
@@ -1154,8 +1149,6 @@ svg { display: block; }
   .community-grid { grid-template-columns: 1fr; }
   .help-layout { grid-template-columns: 1fr; }
   .contact-card { position: static; }
-  .release-feature { grid-template-columns: 1fr; }
-  .release-side { border-left: 0; border-top: 1px solid var(--line); }
   .download-card { grid-template-columns: 1fr; }
   .download-steps { border-left: 0; border-top: 1px solid var(--line); }
   .profile-grid { grid-template-columns: 1fr; }
@@ -1212,7 +1205,7 @@ svg { display: block; }
   .chart-card { padding: 18px; }
   .chart-head { flex-direction: column; }
   .chart-area svg { height: 220px; }
-  .release-main, .release-side { padding: 22px; }
+  .release-main { padding: 22px; }
   .release-actions .btn { flex: 1 1 auto; }
   .discord-card { padding: 24px; }
   .social-cards { grid-template-columns: 1fr; }
