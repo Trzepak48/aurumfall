@@ -1,4 +1,4 @@
-import { DOWNLOAD_URL, FALLBACK_VERSION, GITHUB_URL, RELEASES_API } from "./data.js";
+import { DOWNLOAD_URL, FALLBACK_VERSION, RELEASES_API, RELEASES_URL } from "./data.js";
 import { fmtNumber, fmtPlaytime, formatDate, formatReleaseDate, getLang, t } from "./i18n.js";
 import { api, errorMessage } from "./api.js";
 import { escapeHtml, icon } from "./ui.js";
@@ -392,7 +392,7 @@ function formatReleaseBody(raw, lang) {
 }
 
 function safeGithubUrl(value) {
-  return typeof value === "string" && value.startsWith("https://github.com/") ? value : GITHUB_URL;
+  return typeof value === "string" && value.startsWith("https://github.com/") ? value : RELEASES_URL;
 }
 
 function renderReleases() {
@@ -406,7 +406,7 @@ function renderReleases() {
   }
   const items = Array.isArray(releases.items) ? releases.items : [];
   if (releases.error || !items.length) {
-    featured.innerHTML = `<div class="release-fallback">${icon("github")}<p>${escapeHtml(releases.error ? t("updates.fallback") : t("updates.empty"))}</p><a class="btn btn-ghost" href="${GITHUB_URL}/releases" target="_blank" rel="noopener">${escapeHtml(t("updates.openGithub"))}</a></div>`;
+    featured.innerHTML = `<div class="release-fallback">${icon("github")}<p>${escapeHtml(releases.error ? t("updates.fallback") : t("updates.empty"))}</p><a class="btn btn-ghost" href="${RELEASES_URL}" target="_blank" rel="noopener">${escapeHtml(t("updates.openGithub"))}</a></div>`;
     list.innerHTML = "";
     updateVersionLabels(FALLBACK_VERSION);
     return;
