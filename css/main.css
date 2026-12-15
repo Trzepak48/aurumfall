@@ -1254,7 +1254,12 @@ svg { display: block; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
   .reveal { opacity: 1; transform: none; }
 }
+.form-reward { margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line-gold); background: rgba(232, 184, 90, 0.08); color: var(--gold-pale); font-size: 0.78rem; line-height: 1.5; }
 .cos-desc { font-size: 0.8rem; line-height: 1.55; margin: -4px 0 14px; }
+.cos-hint { font-size: 0.74rem; line-height: 1.45; color: var(--dim); margin: 0 0 10px; }
+.cos-event { margin-bottom: 12px; }
+.cos-event-title { margin: 0 0 6px; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--gold-pale); }
+.cos-event .cos-grid { max-height: 190px; }
 .cos-editor { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; }
 .cos-preview { position: relative; width: 170px; height: 170px; border-radius: 16px; border: 1px solid var(--line); overflow: hidden; background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.07), rgba(0, 0, 0, 0.25)); }
 .cos-layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }

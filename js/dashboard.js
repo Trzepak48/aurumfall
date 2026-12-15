@@ -52,28 +52,50 @@ function initAppearanceEditor(container, state) {
       const label = lang === "en" ? entry.label_en : entry.label_pl;
       return `<button class="cos-tab${entry.kind === group.kind ? " is-active" : ""}" type="button" role="tab" aria-selected="${entry.kind === group.kind ? "true" : "false"}" data-cos-tab="${escapeHtml(entry.kind)}">${escapeHtml(label)}</button>`;
     }).join("");
-    const none = group.kind === "avatar" ? "" : `<button class="cos-item${draft[group.kind] === "" ? " is-selected" : ""}" type="button" data-cos-pick="" data-cos-kind="${escapeHtml(group.kind)}">
-      <span class="cos-thumb-none">${icon("close")}</span>
-      <span class="cos-name">${escapeHtml(t("dashboard.cosmeticNone"))}</span>
-    </button>`;
-    const items = group.items.map((item) => {
+    const isLimited = group.kind === "limited";
+    const itemButton = (item, kind) => {
+      if (!kind || !item) return "";
       const allowed = cosmeticAllowed(item, ownedSet, badges);
-      const selected = draft[group.kind] === item.id;
+      const selected = draft[kind] === item.id;
       const name = lang === "en" ? item.en : item.pl;
       const price = !allowed && item.price > 0 ? `<span class="cos-price">${escapeHtml(String(item.price))} ✦</span>` : "";
-      return `<button class="cos-item${selected ? " is-selected" : ""}${allowed ? "" : " is-locked"}" type="button" data-cos-pick="${escapeHtml(item.id)}" data-cos-kind="${escapeHtml(group.kind)}"${allowed ? "" : ` disabled title="${escapeHtml(t("dashboard.cosmeticLocked"))}"`}>
-        <img src="${escapeHtml(cosmeticImageUrl(group.kind, item.id))}" alt="" width="48" height="48" loading="lazy">
+      const lockedTitle = item.badge && !badges.includes(item.badge)
+        ? t("dashboard.cosmeticLimitedLocked")
+        : t("dashboard.cosmeticLocked");
+      return `<button class="cos-item${selected ? " is-selected" : ""}${allowed ? "" : " is-locked"}" type="button" data-cos-pick="${escapeHtml(item.id)}" data-cos-kind="${escapeHtml(kind)}"${allowed ? "" : ` disabled title="${escapeHtml(lockedTitle)}"`}>
+        <img src="${escapeHtml(cosmeticImageUrl(kind, item.id))}" alt="" width="48" height="48" loading="lazy">
         <span class="cos-name">${escapeHtml(name)}</span>
         ${price}
       </button>`;
-    }).join("");
+    };
+    let gridHtml = "";
+    if (isLimited) {
+      const events = Array.isArray(group.events) ? group.events : [];
+      gridHtml = events.map((event) => {
+        const heading = lang === "en" ? (event.label_en || event.label_pl) : event.label_pl;
+        const buttons = (event.items || []).map((item) => itemButton(item, item.kind)).join("");
+        return `<div class="cos-event">
+          <h4 class="cos-event-title">${escapeHtml(heading)}</h4>
+          <div class="cos-grid">${buttons}</div>
+        </div>`;
+      }).join("");
+    } else {
+      const none = group.kind === "avatar" ? "" : `<button class="cos-item${draft[group.kind] === "" ? " is-selected" : ""}" type="button" data-cos-pick="" data-cos-kind="${escapeHtml(group.kind)}">
+        <span class="cos-thumb-none">${icon("close")}</span>
+        <span class="cos-name">${escapeHtml(t("dashboard.cosmeticNone"))}</span>
+      </button>`;
+      const items = (group.items || []).map((item) => itemButton(item, group.kind)).join("");
+      gridHtml = `<div class="cos-grid">${none}${items}</div>`;
+    }
+    const hint = isLimited ? `<p class="cos-hint">${escapeHtml(t("dashboard.cosmeticLimitedHint"))}</p>` : "";
     const changed = JSON.stringify(draft) !== savedKey;
     editor.innerHTML = `
       <div class="cos-editor">
         <div class="cos-preview" role="img" aria-label="${escapeHtml(t("dashboard.cosmeticPreview"))}">${cosmeticLayerHtml(draft)}</div>
         <div class="cos-controls">
           <div class="cos-tabs" role="tablist" aria-label="${escapeHtml(t("dashboard.appearance"))}">${tabs}</div>
-          <div class="cos-grid">${none}${items}</div>
+          ${hint}
+          ${gridHtml}
           <div class="dash-actions" style="margin-top:12px">
             <button class="btn btn-gold btn-sm" type="button" data-cos-save${changed && !busy ? "" : " disabled"}>${escapeHtml(t("dashboard.cosmeticSave"))}</button>
           </div>
