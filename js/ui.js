@@ -79,7 +79,7 @@ export function shareOrCopy(title, text, url) {
   return copyText(text).then((ok) => (ok ? "copied" : "failed"));
 }
 
-export function toast(message, isError = false) {
+export function toast(message, isError = false, duration = 3800) {
   const root = document.getElementById("toast-root");
   if (!root) return;
   const node = document.createElement("div");
@@ -91,7 +91,7 @@ export function toast(message, isError = false) {
     node.style.transform = "translateY(8px)";
     node.style.transition = "opacity .25s, transform .25s";
     setTimeout(() => node.remove(), 280);
-  }, 3800);
+  }, duration);
 }
 
 let activeModal = null;

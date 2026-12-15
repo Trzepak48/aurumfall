@@ -393,6 +393,17 @@ function initTrailer(sound) {
   }
 }
 
+/* ---------------- Download ---------------- */
+
+function initDownload() {
+  document.addEventListener("click", (event) => {
+    if (event.button !== 0) return;
+    const link = event.target.closest('a[href*="/releases/latest/download/Aurumfall.zip"]');
+    if (!link) return;
+    toast(t("download.started"), false, 9000);
+  });
+}
+
 /* ---------------- Help forms ---------------- */
 
 function installId() {
@@ -576,6 +587,7 @@ function boot() {
   initNav();
   initGallery();
   initTrailer(sound);
+  initDownload();
   initForms();
   initLeaderboard();
   initStats();

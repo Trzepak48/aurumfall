@@ -436,7 +436,7 @@ function renderReleases() {
           </div>
         </div>
         <div class="release-actions">
-          <a class="btn btn-gold" href="${DOWNLOAD_URL}" target="_blank" rel="noopener">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
+          <a class="btn btn-gold" href="${DOWNLOAD_URL}">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
           <a class="btn btn-ghost" href="${escapeHtml(releaseUrl)}" target="_blank" rel="noopener">${icon("external")}<span>${escapeHtml(t("updates.viewGithub"))}</span></a>
         </div>
       </aside>
@@ -454,7 +454,7 @@ function renderReleases() {
         <div class="release-item-body">
           ${relBody || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}
           <div class="release-actions">
-            <a class="btn btn-ghost btn-sm" href="${DOWNLOAD_URL}" target="_blank" rel="noopener">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
+            <a class="btn btn-ghost btn-sm" href="${DOWNLOAD_URL}">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
             <a class="btn btn-ghost btn-sm" href="${escapeHtml(relUrl)}" target="_blank" rel="noopener">${icon("external")}<span>${escapeHtml(t("updates.viewGithub"))}</span></a>
           </div>
         </div>
