@@ -1,11 +1,180 @@
 import { ACHIEVEMENTS, WORLDS } from "./data.js";
-import { fmtNumber, fmtPlaytime, formatDate, pick, t } from "./i18n.js";
+import { fmtNumber, fmtPlaytime, formatDate, getLang, pick, t } from "./i18n.js";
 import {
-  api, clearSession, errorMessage, getAccount, hasSession, normalizeHandle,
+  api, clearSession, cosmeticImageUrl, errorMessage, getAccount, hasSession, normalizeHandle,
+  updateAccountDisplay, updateAccountLook,
 } from "./api.js";
+import { updateAccountUI } from "./auth.js";
 import {
   avatarSrc, badgeHtml, copyText, escapeHtml, icon, modalHeader, openModal, safeLook, toast,
 } from "./ui.js";
+
+const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u;
+const LOOK_LAYERS = ["bg", "aura", "avatar", "pet", "held", "overlay"];
+
+function cosmeticLayerHtml(look) {
+  return LOOK_LAYERS.map((kind) => {
+    const id = kind === "avatar" ? look.avatar || "explorer" : look[kind];
+    const src = cosmeticImageUrl(kind, id);
+    if (!src) return "";
+    return `<img class="cos-layer cos-layer-${kind}" src="${escapeHtml(src)}" alt="" width="192" height="192" loading="lazy">`;
+  }).join("");
+}
+
+function cosmeticAllowed(item, ownedSet, badges) {
+  if (!ownedSet.has(item.id)) return false;
+  return !item.badge || badges.includes(item.badge);
+}
+
+function initAppearanceEditor(container, state) {
+  const editor = container.querySelector("[data-cos-editor]");
+  if (!editor) return;
+  if (!state.save) {
+    editor.innerHTML = `<p class="muted" style="font-size:.82rem;margin:0">${escapeHtml(t("dashboard.cosmeticNoSave"))}</p>`;
+    return;
+  }
+  if (!state.catalog || !Array.isArray(state.catalog.groups) || !state.catalog.groups.length) {
+    editor.innerHTML = `<p class="muted" style="font-size:.82rem;margin:0">${escapeHtml(t("dashboard.cosmeticLoadErr"))}</p>`;
+    return;
+  }
+  const lang = getLang() === "en" ? "en" : "pl";
+  const ownedSet = state.ownedSet;
+  const badges = state.badges;
+  let draft = safeLook(state.look);
+  let savedKey = JSON.stringify(draft);
+  let tab = state.catalog.groups[0].kind;
+  let busy = false;
+  let errorText = "";
+
+  const paint = () => {
+    const group = state.catalog.groups.find((entry) => entry.kind === tab) || state.catalog.groups[0];
+    const tabs = state.catalog.groups.map((entry) => {
+      const label = lang === "en" ? entry.label_en : entry.label_pl;
+      return `<button class="cos-tab${entry.kind === group.kind ? " is-active" : ""}" type="button" role="tab" aria-selected="${entry.kind === group.kind ? "true" : "false"}" data-cos-tab="${escapeHtml(entry.kind)}">${escapeHtml(label)}</button>`;
+    }).join("");
+    const none = group.kind === "avatar" ? "" : `<button class="cos-item${draft[group.kind] === "" ? " is-selected" : ""}" type="button" data-cos-pick="" data-cos-kind="${escapeHtml(group.kind)}">
+      <span class="cos-thumb-none">${icon("close")}</span>
+      <span class="cos-name">${escapeHtml(t("dashboard.cosmeticNone"))}</span>
+    </button>`;
+    const items = group.items.map((item) => {
+      const allowed = cosmeticAllowed(item, ownedSet, badges);
+      const selected = draft[group.kind] === item.id;
+      const name = lang === "en" ? item.en : item.pl;
+      const price = !allowed && item.price > 0 ? `<span class="cos-price">${escapeHtml(String(item.price))} ✦</span>` : "";
+      return `<button class="cos-item${selected ? " is-selected" : ""}${allowed ? "" : " is-locked"}" type="button" data-cos-pick="${escapeHtml(item.id)}" data-cos-kind="${escapeHtml(group.kind)}"${allowed ? "" : ` disabled title="${escapeHtml(t("dashboard.cosmeticLocked"))}"`}>
+        <img src="${escapeHtml(cosmeticImageUrl(group.kind, item.id))}" alt="" width="48" height="48" loading="lazy">
+        <span class="cos-name">${escapeHtml(name)}</span>
+        ${price}
+      </button>`;
+    }).join("");
+    const changed = JSON.stringify(draft) !== savedKey;
+    editor.innerHTML = `
+      <div class="cos-editor">
+        <div class="cos-preview" role="img" aria-label="${escapeHtml(t("dashboard.cosmeticPreview"))}">${cosmeticLayerHtml(draft)}</div>
+        <div class="cos-controls">
+          <div class="cos-tabs" role="tablist" aria-label="${escapeHtml(t("dashboard.appearance"))}">${tabs}</div>
+          <div class="cos-grid">${none}${items}</div>
+          <div class="dash-actions" style="margin-top:12px">
+            <button class="btn btn-gold btn-sm" type="button" data-cos-save${changed && !busy ? "" : " disabled"}>${escapeHtml(t("dashboard.cosmeticSave"))}</button>
+          </div>
+          <p class="form-error" data-cos-error role="alert"${errorText ? "" : " hidden"}>${escapeHtml(errorText)}</p>
+        </div>
+      </div>`;
+  };
+
+  editor.addEventListener("click", async (event) => {
+    const tabButton = event.target.closest("[data-cos-tab]");
+    if (tabButton) {
+      tab = tabButton.dataset.cosTab;
+      errorText = "";
+      paint();
+      return;
+    }
+    const pick = event.target.closest("[data-cos-pick]");
+    if (pick && !pick.disabled) {
+      const kind = pick.dataset.cosKind;
+      if (kind && kind in draft) {
+        draft = { ...draft, [kind]: pick.dataset.cosPick || (kind === "avatar" ? "explorer" : "") };
+        errorText = "";
+        paint();
+      }
+      return;
+    }
+    const save = event.target.closest("[data-cos-save]");
+    if (save && !save.disabled && !busy) {
+      busy = true;
+      errorText = "";
+      paint();
+      try {
+        const result = await api.setLook(draft);
+        draft = safeLook(result && result.look ? result.look : draft);
+        savedKey = JSON.stringify(draft);
+        updateAccountLook(draft);
+        updateAccountUI();
+        toast(t("dashboard.cosmeticSaved"));
+      } catch (error) {
+        if (error && error.status === 401) {
+          clearSession();
+          document.dispatchEvent(new CustomEvent("aurumfall:session-changed", { detail: { loggedIn: false } }));
+          return;
+        }
+        const message = error instanceof Error && error.code === "no_save" ? t("dashboard.cosmeticNoSave") : errorMessage(error);
+        errorText = message;
+        toast(message, true);
+      } finally {
+        busy = false;
+        paint();
+      }
+    }
+  });
+
+  paint();
+}
+
+function initNicknameForm(container, display) {
+  const form = container.querySelector("[data-name-form]");
+  if (!form) return;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = form.querySelector("[name=display]");
+    const errorNode = form.querySelector("[data-name-error]");
+    const button = form.querySelector('button[type="submit"]');
+    const value = input ? input.value.trim() : "";
+    const clean = normalizeHandle(value);
+    const fail = (message) => {
+      if (errorNode) {
+        errorNode.textContent = message;
+        errorNode.hidden = false;
+      }
+      toast(message, true);
+    };
+    if (clean.length < 3 || clean.length > 20 || !NAME_RE.test(clean)) {
+      fail(t("auth.invalidName"));
+      return;
+    }
+    if (value === display) {
+      fail(t("dashboard.nameSame"));
+      return;
+    }
+    if (button) button.disabled = true;
+    if (errorNode) errorNode.hidden = true;
+    try {
+      const result = await api.setName(value);
+      updateAccountDisplay(result && result.name ? result.name : value);
+      updateAccountUI();
+      toast(t("dashboard.nameSaved"));
+      renderDashboardPage(container);
+    } catch (error) {
+      if (error && error.status === 401) {
+        clearSession();
+        document.dispatchEvent(new CustomEvent("aurumfall:session-changed", { detail: { loggedIn: false } }));
+        return;
+      }
+      fail(errorMessage(error));
+      if (button) button.disabled = false;
+    }
+  });
+}
 
 function showLoginRequired(container) {
   container.innerHTML = `
@@ -102,12 +271,14 @@ export async function renderDashboardPage(container) {
   }
   const account = getAccount() || { display: saveResponse.name || "", handle: normalizeHandle(saveResponse.name || "") };
   const handle = account.handle || normalizeHandle(account.display || saveResponse.name || "");
-  const [profileResult, coinsResult, rebirthsResult] = await Promise.allSettled([
+  const [profileResult, coinsResult, rebirthsResult, catalogResult] = await Promise.allSettled([
     handle ? api.profile(handle) : Promise.reject(new Error("no_handle")),
     handle ? api.leaderboard("coins", handle) : Promise.reject(new Error("no_handle")),
     handle ? api.leaderboard("rebirths", handle) : Promise.reject(new Error("no_handle")),
+    api.cosmetics(),
   ]);
   const profile = profileResult.status === "fulfilled" ? profileResult.value : null;
+  const catalog = catalogResult.status === "fulfilled" ? catalogResult.value : null;
   const coinRank = coinsResult.status === "fulfilled" && coinsResult.value.me ? coinsResult.value.me.rank : 0;
   const rebirthRank = rebirthsResult.status === "fulfilled" && rebirthsResult.value.me ? rebirthsResult.value.me.rank : 0;
   const save = saveResponse.save && typeof saveResponse.save === "object" ? saveResponse.save : null;
@@ -126,6 +297,10 @@ export async function renderDashboardPage(container) {
   const currentWorld = save && typeof save.world_id === "string" ? save.world_id : "";
   const display = String(account.display || (profile && profile.display) || saveResponse.name || handle);
   const badges = profile && Array.isArray(profile.badges) ? profile.badges : [];
+  const ownedSet = new Set(["explorer"]);
+  if (save && Array.isArray(save.owned_cosmetics)) {
+    save.owned_cosmetics.forEach((id) => { if (typeof id === "string") ownedSet.add(id); });
+  }
   const coins = save ? Number(save.coins) || 0 : Number(profile && profile.coins) || 0;
   const rebirths = save ? Number(save.prestige) || 0 : Number(profile && profile.rebirths) || 0;
   const clicks = save ? Number(save.clicks) || 0 : Number(profile && profile.stats && profile.stats.clicks) || 0;
@@ -207,6 +382,12 @@ export async function renderDashboardPage(container) {
           </section>
 
           <section class="panel-card reveal">
+            <h2>${escapeHtml(t("dashboard.appearance"))}</h2>
+            <p class="muted cos-desc">${escapeHtml(t("dashboard.appearanceDesc"))}</p>
+            <div data-cos-editor></div>
+          </section>
+
+          <section class="panel-card reveal">
             <h2>${escapeHtml(t("dashboard.planets"))}</h2>
             <div class="world-tags">
               ${WORLDS.map((world) => {
@@ -261,6 +442,17 @@ export async function renderDashboardPage(container) {
               <div class="dash-account-row"><span>${escapeHtml(t("dashboard.saveRev"))}</span><strong>${escapeHtml(String(Number(saveResponse.rev) || 0))}</strong></div>
               <div class="dash-account-row"><span>${escapeHtml(t("stat.gems"))}</span><strong>${escapeHtml(fmtNumber(gems))}</strong></div>
             </div>
+            <form class="dash-name-form" data-name-form novalidate>
+              <label class="field">
+                <span>${escapeHtml(t("dashboard.nameLabel"))}</span>
+                <input type="text" name="display" maxlength="20" value="${escapeHtml(display)}" autocomplete="nickname" autocapitalize="none" spellcheck="false" required>
+                <small>${escapeHtml(t("dashboard.nameHint"))}</small>
+              </label>
+              <p class="form-error" data-name-error role="alert" hidden></p>
+              <div class="dash-actions">
+                <button class="btn btn-ghost btn-sm" type="submit">${escapeHtml(t("dashboard.changeName"))}</button>
+              </div>
+            </form>
             <p class="muted" style="font-size:.76rem;line-height:1.55;margin:14px 0">${escapeHtml(t("dashboard.newRecoveryDesc"))}</p>
             <div class="dash-actions">
               <button class="btn btn-ghost btn-sm" type="button" data-dash-recovery>${icon("shield")}<span>${escapeHtml(t("dashboard.newRecovery"))}</span></button>
@@ -300,4 +492,6 @@ export async function renderDashboardPage(container) {
       }
     });
   }
+  initNicknameForm(container, display);
+  initAppearanceEditor(container, { save, look, catalog, ownedSet, badges });
 }

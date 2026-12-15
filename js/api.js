@@ -79,6 +79,14 @@ export function updateAccountDisplay(display) {
   return account;
 }
 
+export function updateAccountLook(look) {
+  const account = getAccount();
+  if (!account || !look || typeof look !== "object") return;
+  account.look = look;
+  memoryAccount = account;
+  writeStorage(ACCOUNT_KEY, JSON.stringify(account));
+}
+
 export function clearSession() {
   memoryToken = "";
   memoryAccount = null;
@@ -135,6 +143,14 @@ async function request(path, options = {}) {
   }
 }
 
+export function cosmeticImageUrl(kind, id) {
+  const safe = typeof id === "string" && /^[a-z0-9_]{1,32}$/.test(id) ? id : "";
+  if (!safe) return "";
+  if (kind === "bg") return `${API_BASE}/cosmetics/avatar_bg_${safe}_0.png`;
+  if (!["avatar", "overlay", "held", "aura", "pet"].includes(kind)) return "";
+  return `${API_BASE}/cosmetics/${kind}_${safe}.png`;
+}
+
 export const api = {
   health: () => request("/api/health", { auth: false }),
   register: (name, password) =>
@@ -153,6 +169,9 @@ export const api = {
   },
   profile: (name) =>
     request(`/api/profile?${new URLSearchParams({ name }).toString()}`, { auth: false }),
+  cosmetics: () => request("/api/cosmetics", { auth: false }),
+  setLook: (look) => request("/api/profile/look", { method: "POST", body: { look } }),
+  setName: (name) => request("/api/profile/name", { method: "POST", body: { name } }),
   stats: () => request("/api/stats", { auth: false }),
   events: () => request("/api/events", { auth: false }),
   feedback: (payload) =>

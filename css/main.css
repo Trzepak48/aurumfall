@@ -1254,6 +1254,27 @@ svg { display: block; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
   .reveal { opacity: 1; transform: none; }
 }
+.cos-desc { font-size: 0.8rem; line-height: 1.55; margin: -4px 0 14px; }
+.cos-editor { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: start; }
+.cos-preview { position: relative; width: 170px; height: 170px; border-radius: 16px; border: 1px solid var(--line); overflow: hidden; background: radial-gradient(circle at 50% 40%, rgba(255, 255, 255, 0.07), rgba(0, 0, 0, 0.25)); }
+.cos-layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.cos-controls { min-width: 0; }
+.cos-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.cos-tab { padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text-soft); font-size: 0.72rem; cursor: pointer; }
+.cos-tab.is-active { border-color: var(--line-gold); color: var(--gold-pale); background: rgba(232, 184, 90, 0.08); }
+.cos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 8px; max-height: 264px; overflow-y: auto; padding-right: 4px; }
+.cos-item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.02); color: var(--text-soft); font-size: 0.66rem; cursor: pointer; }
+.cos-item img { width: 48px; height: 48px; object-fit: contain; }
+.cos-item.is-selected { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); color: var(--gold-pale); }
+.cos-item.is-locked { opacity: 0.42; cursor: not-allowed; }
+.cos-thumb-none { width: 48px; height: 48px; display: grid; place-items: center; color: var(--dim); }
+.cos-name { line-height: 1.2; text-align: center; word-break: break-word; }
+.cos-price { color: var(--dim); font-size: 0.62rem; }
+.dash-name-form { display: grid; gap: 10px; margin: 14px 0; }
+@media (max-width: 640px) {
+  .cos-editor { grid-template-columns: 1fr; }
+  .cos-preview { width: 100%; max-width: 190px; height: 190px; margin: 0 auto; }
+}
 .no-webgl .hero-canvas { display: none; }
 .no-webgl .hero-fallback { display: block; }
 body:not(.no-webgl) .hero-fallback { display: block; }
