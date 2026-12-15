@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aurumfall — strona nie znaleziona</title>
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #05070c; color: #f4efe3; font-family: system-ui, sans-serif; text-align: center; padding: 24px; }
+    a { color: #ffdc91; }
+    p { color: #aab2c2; line-height: 1.6; }
+  </style>
+  <script>
+    (function () {
+      var parts = location.pathname.split("/").filter(Boolean);
+      var base = parts.length ? "/" + parts[0] + "/" : "/";
+      location.replace(base + (location.hash || ""));
+    })();
+  </script>
+</head>
+<body>
+  <main>
+    <h1>Aurumfall</h1>
+    <p>Nie znaleziono strony. Wracamy na stronę główną…<br>Page not found. Returning to the home page…</p>
+    <p><a href="/aurumfall/">Przejdź do Aurumfall / Go to Aurumfall</a></p>
+  </main>
+</body>
+</html>

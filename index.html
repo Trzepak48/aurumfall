@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aurumfall — kosmiczny clicker | Oficjalna strona</title>
+  <meta name="description" content="Oficjalna strona gry Aurumfall: kosmiczny clicker na Windows. Pobierz grę, sprawdź ranking, profile graczy, aktualności i statystyki.">
+  <meta name="theme-color" content="#05070c">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self'; media-src 'self'; connect-src 'self' https://klikacz-monet-konta-lp5gcm.freebuff.site https://api.github.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-src 'none'">
+  <meta property="og:title" content="Aurumfall — kosmiczny clicker">
+  <meta property="og:description" content="Zbieraj monety, przetrwaj rebirth i sięgnij gwiazd. Pobierz Aurumfall na Windows.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://trzepak48.github.io/aurumfall/">
+  <meta property="og:image" content="https://trzepak48.github.io/aurumfall/assets/img/logo.png">
+  <link rel="icon" type="image/png" href="./assets/img/favicon.png">
+  <link rel="preload" as="image" href="./assets/img/logo.png">
+  <link rel="preload" as="image" href="./assets/img/wordmark.png">
+  <link rel="stylesheet" href="./css/main.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content" data-i18n="nav.skip">Przejdź do treści</a>
+
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5-10-6.5Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.2 4.2"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.6 3.3-5.2 7-5.2s6.2 1.6 7 5.2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4 12h15m0 0-5.5-5.5M19 12l-5.5 5.5"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 20V5m0 0-5.5 5.5M12 5l5.5 5.5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.5 12h17M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4v-5Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4v-5Z"/><path d="m16 9.5 5 5m0-5-5 5"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.2v9.6M14.7 9.2c-.6-.8-1.5-1.2-2.7-1.2-1.6 0-2.8.8-2.8 2 0 2.8 5.6 1.2 5.6 4 0 1.2-1.2 2-2.8 2-1.2 0-2.1-.4-2.7-1.2"/></symbol>
+    <symbol id="i-click" viewBox="0 0 24 24"><path d="m6 3 10.5 8.5-5 1 2.8 5.5-2.5 1.2-2.8-5.5L6 17.5V3Z"/></symbol>
+    <symbol id="i-upgrade" viewBox="0 0 24 24"><path d="M4 17 10 11l3.5 3.5L20 7.5M15 7.5h5v5"/></symbol>
+    <symbol id="i-rebirth" viewBox="0 0 24 24"><path d="M19.5 9A8 8 0 0 0 5.2 6.8L4 8.5M4 4v4.5h4.5M4.5 15a8 8 0 0 0 14.3 2.2l1.2-1.7M20 20v-4.5h-4.5"/></symbol>
+    <symbol id="i-planet" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5.5"/><path d="M3.2 14.8c2.1 2.4 7.4 1 11.8-1.8 4.4-2.8 6.6-5.8 5.8-7.1-1.1-1.8-6.4.4-10.7 3.5-4 2.9-6.8 6.2-6.9 5.4Z"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.2 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.2Z"/></symbol>
+    <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0V4ZM8 6H4.5v2.2A3.3 3.3 0 0 0 8 11.5M16 6h3.5v2.2a3.3 3.3 0 0 1-3.5 3.3M12 13v4M8 20h8M9 17h6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="5.5" width="16" height="15" rx="2.5"/><path d="M8 3.5v4M16 3.5v4M4 10h16"/></symbol>
+    <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.5 12.7 9l5.3 1.8-5.3 1.8L11 18l-1.7-5.4L4 10.8 9.3 9 11 3.5ZM18.5 15l.8 2.1 2.2.7-2.2.8-.8 2.1-.8-2.1-2.1-.8 2.1-.7.8-2.1Z"/></symbol>
+    <symbol id="i-orbit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.4"/><ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-28 12 12)"/><circle cx="19" cy="7" r="1.4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.3 2.8 7.6 7 9.5 4.2-1.9 7-5.2 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M13 5h6v6M19 5l-8 8M18 14v4a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 5 18V8a1.5 1.5 0 0 1 1.5-1.5h4"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+    <symbol id="i-discord" viewBox="0 0 24 24"><path d="M18.8 6.2A15 15 0 0 0 15 5l-.5 1a12.5 12.5 0 0 0-5 0L9 5a15 15 0 0 0-3.8 1.2C2.7 10.2 2 14 2.3 17.7A15 15 0 0 0 7 20l1-1.5a10 10 0 0 1-1.7-.8l.4-.3a10.8 10.8 0 0 0 10.6 0l.4.3-1.7.8L17 20a15 15 0 0 0 4.7-2.3c.4-4.3-.6-8-2.9-11.5ZM8.7 15.2c-1 0-1.9-.9-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Zm6.6 0c-1 0-1.9-.9-1.9-2.1s.8-2.1 1.9-2.1 1.9 1 1.9 2.1-.8 2.1-1.9 2.1Z"/></symbol>
+    <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 2.8a9.3 9.3 0 0 0-2.9 18.1c.5.1.7-.2.7-.5v-1.8c-2.6.6-3.1-1.1-3.1-1.1-.4-1.1-1-1.3-1-1.3-.8-.6.1-.6.1-.6.9.1 1.4 1 1.4 1 .8 1.4 2.1 1 2.6.8.1-.6.3-1 .6-1.2-2.1-.2-4.2-1-4.2-4.6 0-1 .4-1.9 1-2.5-.1-.2-.4-1.2.1-2.5 0 0 .8-.3 2.6 1a9 9 0 0 1 4.7 0c1.8-1.3 2.6-1 2.6-1 .5 1.3.2 2.3.1 2.5.6.6 1 1.5 1 2.5 0 3.6-2.2 4.4-4.2 4.6.3.3.6.9.6 1.8v2.7c0 .3.2.6.7.5A9.3 9.3 0 0 0 12 2.8Z"/></symbol>
+    <symbol id="i-tiktok" viewBox="0 0 24 24"><path d="M14.2 3c.3 2.3 1.6 3.7 3.8 4v2.7a6.7 6.7 0 0 1-3.7-1.2v5.8a5.7 5.7 0 1 1-5.7-5.7c.4 0 .7 0 1 .1v2.8a3 3 0 1 0 2 2.8V3h2.6Z"/></symbol>
+  </svg>
+
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#home" aria-label="Aurumfall — home">
+        <span class="brand-mark"><img src="./assets/img/logo.png" alt="" width="40" height="40"></span>
+        <span class="brand-text">AURUMFALL</span>
+      </a>
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <a href="#home" data-i18n="nav.home">Główna</a>
+        <a href="#gameplay" data-i18n="nav.gameplay">Rozgrywka</a>
+        <a href="#leaderboard" data-i18n="nav.leaderboard">Ranking</a>
+        <a href="#updates" data-i18n="nav.updates">Aktualności</a>
+        <a href="#faq" data-i18n="nav.faq">Pomoc</a>
+      </nav>
+      <div class="header-actions">
+        <button class="icon-btn lang-toggle" id="lang-toggle" type="button" aria-label="Zmień język / Change language">
+          <svg class="icon" aria-hidden="true"><use href="#i-globe"></use></svg>
+          <span class="lang-option" data-lang="pl">PL</span>
+          <span class="lang-sep">/</span>
+          <span class="lang-option" data-lang="en">EN</span>
+        </button>
+        <button class="account-btn" id="account-btn" type="button">
+          <span class="account-avatar" id="account-avatar" hidden></span>
+          <svg class="icon" aria-hidden="true"><use href="#i-user"></use></svg>
+          <span id="account-label" data-i18n="nav.login">Zaloguj się</span>
+        </button>
+        <a class="btn btn-gold btn-sm header-download" href="https://github.com/Trzepak48/aurumfall/releases/latest" target="_blank" rel="noopener">
+          <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+          <span data-i18n="nav.download">Pobierz grę</span>
+        </a>
+        <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="mobile-menu">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg>
+        </button>
+      </div>
+    </div>
+    <div class="mobile-menu" id="mobile-menu" hidden>
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <a href="#home" data-i18n="nav.home">Główna</a>
+        <a href="#gameplay" data-i18n="nav.gameplay">Rozgrywka</a>
+        <a href="#leaderboard" data-i18n="nav.leaderboard">Ranking</a>
+        <a href="#updates" data-i18n="nav.updates">Aktualności</a>
+        <a href="#faq" data-i18n="nav.faq">Pomoc</a>
+      </nav>
+      <div class="mobile-menu-actions">
+        <button class="btn btn-ghost" id="mobile-account-btn" type="button" data-i18n="nav.login">Zaloguj się</button>
+        <a class="btn btn-gold" href="https://github.com/Trzepak48/aurumfall/releases/latest" target="_blank" rel="noopener" data-i18n="nav.download">Pobierz grę</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <div id="landing-page">
+      <section class="hero" id="home" aria-label="Aurumfall hero">
+        <div class="hero-fallback" aria-hidden="true"></div>
+        <canvas id="hero-canvas" class="hero-canvas" aria-hidden="true"></canvas>
+        <div class="hero-vignette" aria-hidden="true"></div>
+        <div class="hero-content container">
+          <p class="hero-eyebrow reveal"><span class="eyebrow-dot"></span><span data-i18n="hero.badge">Kosmiczny clicker premium</span></p>
+          <div class="hero-brand reveal">
+            <img src="./assets/img/logo.png" class="hero-emblem" alt="Aurumfall" width="110" height="110">
+            <img src="./assets/img/wordmark.png" class="hero-wordmark" alt="Aurumfall" width="440" height="96">
+          </div>
+          <h1 class="hero-tagline reveal" data-i18n="hero.tagline">Zbieraj monety. Przetrwaj rebirth. Sięgnij gwiazd.</h1>
+          <p class="hero-desc reveal" data-i18n="hero.desc">Od pierwszego kliknięcia po ostatni świat. Zbuduj swoje imperium w kosmosie i zostaw ślad w rankingu.</p>
+          <div class="hero-actions reveal">
+            <a class="btn btn-gold btn-lg" href="https://github.com/Trzepak48/aurumfall/releases/latest" target="_blank" rel="noopener">
+              <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+              <span data-i18n="hero.download">Pobierz grę</span>
+            </a>
+            <a class="btn btn-ghost btn-lg" href="#gameplay">
+              <span data-i18n="hero.discover">Poznaj Aurumfall</span>
+              <svg class="icon" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+            </a>
+          </div>
+          <ul class="hero-meta reveal">
+            <li><span class="meta-dot"></span><span data-i18n="hero.meta.windows">Windows 10 / 11</span></li>
+            <li><span class="meta-dot"></span><span data-i18n="hero.meta.free">Za darmo</span></li>
+            <li><span class="meta-dot"></span><span data-i18n="hero.meta.version" data-version-label>Wersja 2.9.9</span></li>
+          </ul>
+        </div>
+        <a class="hero-scroll" href="#gameplay">
+          <span data-i18n="hero.scroll">Przewiń, aby odkryć</span>
+          <span class="scroll-line" aria-hidden="true"></span>
+        </a>
+      </section>
+
+      <section class="section gameplay" id="gameplay">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="gameplay.eyebrow">01 / Rozgrywka</p>
+            <h2 data-i18n="gameplay.title">Od jednego kliknięcia do własnego wszechświata</h2>
+            <p class="section-subtitle" data-i18n="gameplay.subtitle">Poznaj prawdziwe mechaniki Aurumfall: klikaj, rozwijaj imperium, wracaj silniejszy i podróżuj przez jedenaście światów.</p>
+          </header>
+
+          <div class="trailer-layout">
+            <div class="trailer-frame reveal">
+              <video id="trailer-video" poster="./assets/img/trailer-poster.jpg" preload="none" playsinline controls controlslist="nodownload">
+                <source src="./assets/video/trailer.mp4" type="video/mp4">
+              </video>
+              <button class="trailer-play" id="trailer-play" type="button" aria-label="Odtwórz trailer">
+                <span class="play-circle"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span>
+                <span data-i18n="gameplay.trailer.play">Odtwórz trailer</span>
+              </button>
+            </div>
+            <div class="trailer-side reveal">
+              <p class="eyebrow">Trailer</p>
+              <h3 data-i18n="gameplay.trailer.title">Zobacz Aurumfall w akcji</h3>
+              <p data-i18n="gameplay.trailer.desc">Oficjalny trailer gry.</p>
+              <div class="trailer-side-actions">
+                <button class="btn btn-ghost btn-sm" id="trailer-fullscreen" type="button">
+                  <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg>
+                  <span data-i18n="gameplay.trailer.fullscreen">Pełny ekran</span>
+                </button>
+              </div>
+              <div class="trailer-stats">
+                <div><strong>11</strong><span data-i18n="stat.worlds">Światy</span></div>
+                <div><strong>23</strong><span data-i18n="mech.upgrades.name">Ulepszenia</span></div>
+                <div><strong>22</strong><span data-i18n="stat.achievements">Osiągnięcia</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="gallery-block">
+            <div class="block-heading reveal">
+              <div>
+                <h3 data-i18n="gameplay.gallery.title">Galeria</h3>
+                <p data-i18n="gameplay.gallery.desc">Prawdziwe zrzuty ekranu z gry.</p>
+              </div>
+            </div>
+            <div class="gallery-grid" id="gallery-grid"></div>
+          </div>
+
+          <div class="mechanics-block">
+            <div class="block-heading reveal">
+              <div>
+                <h3 data-i18n="gameplay.mechanics.title">Mechaniki</h3>
+                <p data-i18n="gameplay.mechanics.desc">Wszystko, co znajdziesz w grze — bez wymyślonych funkcji.</p>
+              </div>
+            </div>
+            <div class="mechanics-grid" id="mechanics-grid"></div>
+          </div>
+
+          <div class="worlds-block" id="worlds">
+            <div class="block-heading reveal">
+              <div>
+                <h3 data-i18n="gameplay.worlds.title">Jedenaście światów</h3>
+                <p data-i18n="gameplay.worlds.desc">Każdy świat daje większy mnożnik dochodu. Odblokujesz go monetami i punktami rebirthu.</p>
+              </div>
+            </div>
+            <div class="worlds-grid" id="worlds-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section leaderboard-section" id="leaderboard">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="leaderboard.eyebrow">02 / Ranking</p>
+            <h2 data-i18n="leaderboard.title">Najlepsi w kosmosie</h2>
+            <p class="section-subtitle" data-i18n="leaderboard.subtitle">Prawdziwe konta i prawdziwe wyniki z serwera Aurumfall. Wybierz kategorię i sprawdź swoje miejsce.</p>
+          </header>
+          <div class="lb-toolbar">
+            <div class="segmented lb-tabs" role="tablist" aria-label="Ranking">
+              <button class="segment is-active" type="button" role="tab" aria-selected="true" data-sort="coins" data-i18n="leaderboard.tab.coins">Monety</button>
+              <button class="segment" type="button" role="tab" aria-selected="false" data-sort="rebirths" data-i18n="leaderboard.tab.rebirths">Rebirthy</button>
+            </div>
+            <div class="search-box">
+              <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+              <input id="lb-search" type="search" maxlength="20" autocomplete="off" spellcheck="false" placeholder="Szukaj gracza..." data-i18n-placeholder="leaderboard.search" aria-label="Szukaj gracza" data-i18n-aria-label="leaderboard.searchLabel">
+              <button class="search-clear" id="lb-search-clear" type="button" hidden aria-label="Wyczyść wyszukiwanie" data-i18n-aria-label="leaderboard.clear">
+                <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+              </button>
+            </div>
+          </div>
+          <div id="lb-search-result" class="lb-search-result" hidden></div>
+          <div id="lb-status" class="status-line" role="status" aria-live="polite"></div>
+          <div id="lb-podium" class="podium"></div>
+          <div class="lb-table-card">
+            <div class="lb-table-head">
+              <div>
+                <p class="eyebrow" data-i18n="leaderboard.searchResult" hidden></p>
+                <h3 data-i18n="leaderboard.top100">TOP 100</h3>
+              </div>
+              <span class="lb-updated" id="lb-updated"></span>
+            </div>
+            <div class="lb-table-scroll">
+              <table class="lb-table">
+                <thead>
+                  <tr>
+                    <th data-i18n="leaderboard.table.rank">Miejsce</th>
+                    <th data-i18n="leaderboard.table.player">Gracz</th>
+                    <th data-i18n="leaderboard.table.coins">Monety</th>
+                    <th data-i18n="leaderboard.table.rebirths">Rebirthy</th>
+                    <th data-i18n="leaderboard.table.badges">Odznaki</th>
+                  </tr>
+                </thead>
+                <tbody id="lb-body"></tbody>
+              </table>
+            </div>
+            <p class="lb-footer" id="lb-footer"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section stats-section" id="stats">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="stats.eyebrow">03 / Statystyki globalne</p>
+            <h2 data-i18n="stats.title">Świat Aurumfall w liczbach</h2>
+            <p class="section-subtitle" data-i18n="stats.subtitle">Prawdziwe dane z kont graczy. Wszystkie wartości pochodzą z serwera i są aktualizowane przy każdym wejściu.</p>
+          </header>
+          <div id="stats-status" class="status-line" role="status" aria-live="polite"></div>
+          <div class="stats-grid" id="stats-grid"></div>
+          <div class="stats-records" id="stats-records"></div>
+          <div class="chart-card reveal">
+            <div class="chart-head">
+              <div>
+                <h3 data-i18n="stats.chart.title">Trend</h3>
+                <p data-i18n="stats.chart.desc">Dzienna migawka sum z serwera. Wykres nie pokazuje wymyślonych danych.</p>
+              </div>
+              <div class="segmented chart-metrics" role="tablist" aria-label="Statystyki">
+                <button class="segment is-active" type="button" data-metric="coins" data-i18n="stats.chart.metric.coins">Monety</button>
+                <button class="segment" type="button" data-metric="rebirths" data-i18n="stats.chart.metric.rebirths">Rebirthy</button>
+                <button class="segment" type="button" data-metric="accounts" data-i18n="stats.chart.metric.accounts">Konta</button>
+              </div>
+            </div>
+            <div id="stats-chart" class="chart-area"></div>
+            <div class="chart-foot">
+              <span id="stats-chart-note"></span>
+              <span id="stats-updated"></span>
+            </div>
+          </div>
+          <p class="data-source"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span data-i18n="stats.source">Źródło: baza kont Aurumfall (Cloudflare D1)</span></p>
+        </div>
+      </section>
+      <section class="section updates-section" id="updates">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="updates.eyebrow">04 / Aktualności</p>
+            <h2 data-i18n="updates.title">Co nowego w Aurumfall</h2>
+            <p class="section-subtitle" data-i18n="updates.subtitle">Aktualizacje pobierane automatycznie z GitHub Releases. Zawsze najnowsza wersja gry w jednym miejscu.</p>
+          </header>
+          <div id="featured-release" class="featured-release"></div>
+          <div class="releases-history">
+            <div class="block-heading reveal">
+              <div><h3 data-i18n="updates.history">Poprzednie wersje</h3></div>
+            </div>
+            <div id="releases-list" class="releases-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section community-section" id="community">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="community.eyebrow">06 / Społeczność</p>
+            <h2 data-i18n="community.title">Dołącz do załogi Aurumfall</h2>
+            <p class="section-subtitle" data-i18n="community.desc">Dziel się postępami, wymieniaj się strategiami i bądź na bieżąco z wydarzeniami. Oficjalny serwer Discord i TikTok gry.</p>
+          </header>
+          <div class="community-grid">
+            <article class="discord-card reveal">
+              <div class="discord-glow" aria-hidden="true"></div>
+              <div class="discord-card-icon"><svg class="icon" aria-hidden="true"><use href="#i-discord"></use></svg></div>
+              <p class="eyebrow" data-i18n="community.discord">Oficjalny Discord</p>
+              <h3 data-i18n="community.title">Dołącz do załogi Aurumfall</h3>
+              <p data-i18n="community.desc">Dziel się postępami, wymieniaj się strategiami i bądź na bieżąco z wydarzeniami. Oficjalny serwer Discord i TikTok gry.</p>
+              <a class="btn btn-gold btn-lg" href="https://discord.gg/j5yNeBjNDJ" target="_blank" rel="noopener">
+                <svg class="icon" aria-hidden="true"><use href="#i-discord"></use></svg>
+                <span data-i18n="community.join">Dołącz do społeczności</span>
+              </a>
+              <p class="community-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span data-i18n="community.status">Bez fałszywych liczników. Liczba członków i aktywnych użytkowników jest widoczna na Discordzie.</span></p>
+            </article>
+            <div class="community-side">
+              <article class="events-card reveal">
+                <div class="card-head">
+                  <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-calendar"></use></svg></div>
+                  <div>
+                    <h3 data-i18n="community.events">Wydarzenia w grze</h3>
+                    <p data-i18n="community.events.desc">Aktualny kalendarz pobierany z serwera gry.</p>
+                  </div>
+                </div>
+                <div id="events-list" class="events-list"><p class="muted" data-i18n="common.loading">Ładowanie...</p></div>
+              </article>
+              <div class="social-cards">
+                <a class="social-card reveal" href="https://www.tiktok.com/@aurumfall" target="_blank" rel="noopener">
+                  <svg class="icon" aria-hidden="true"><use href="#i-tiktok"></use></svg>
+                  <span><strong data-i18n="community.tiktok">Obserwuj na TikToku</strong><small>@aurumfall</small></span>
+                  <svg class="icon social-arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+                </a>
+                <a class="social-card reveal" href="https://github.com/Trzepak48/aurumfall" target="_blank" rel="noopener">
+                  <svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg>
+                  <span><strong data-i18n="community.github">Kod i wydania na GitHub</strong><small>Trzepak48/aurumfall</small></span>
+                  <svg class="icon social-arrow" aria-hidden="true"><use href="#i-arrow-right"></use></svg>
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section help-section" id="faq">
+        <div class="container">
+          <header class="section-header reveal">
+            <p class="eyebrow" data-i18n="help.eyebrow">07 / Centrum pomocy</p>
+            <h2 data-i18n="help.title">Pomoc i kontakt</h2>
+            <p class="section-subtitle" data-i18n="help.subtitle">Najczęstsze pytania, zgłoszenia błędów i opinie. Odpowiedzi pochodzą z prawdziwego działania gry i strony.</p>
+          </header>
+          <div class="help-layout">
+            <div class="faq-column reveal">
+              <h3 data-i18n="help.faq.title">FAQ</h3>
+              <div id="faq-list" class="faq-list"></div>
+            </div>
+            <div class="contact-card reveal" id="contact">
+              <h3 data-i18n="help.contact.title">Napisz do nas</h3>
+              <p data-i18n="help.contact.desc">Wyślij opinię, sugestię lub zgłoszenie błędu. Formularz korzysta z istniejącego API gry.</p>
+              <div class="segmented help-tabs" role="tablist" aria-label="Contact">
+                <button class="segment is-active" type="button" role="tab" aria-selected="true" data-help-tab="feedback" data-i18n="help.tab.feedback">Opinia / kontakt</button>
+                <button class="segment" type="button" role="tab" aria-selected="false" data-help-tab="bug" data-i18n="help.tab.bug">Zgłoszenie błędu</button>
+              </div>
+              <form id="feedback-form" class="form" novalidate>
+                <label class="field">
+                  <span data-i18n="help.form.category">Kategoria</span>
+                  <select id="feedback-category" name="category">
+                    <option value="feedback" data-i18n="help.categories.feedback">Opinia</option>
+                    <option value="suggestion" data-i18n="help.categories.suggestion">Sugestia</option>
+                    <option value="bug" data-i18n="help.categories.bug">Błąd</option>
+                    <option value="performance" data-i18n="help.categories.performance">Wydajność</option>
+                    <option value="interface" data-i18n="help.categories.interface">Interfejs</option>
+                    <option value="balance" data-i18n="help.categories.balance">Balans</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="help.form.message">Wiadomość</span>
+                  <textarea id="feedback-message" name="message" rows="5" minlength="10" maxlength="2000" required></textarea>
+                  <small data-i18n="help.form.messageHint">Od 10 do 2000 znaków.</small>
+                </label>
+                <button class="btn btn-gold form-submit" type="submit"><span data-i18n="help.form.sendFeedback">Wyślij opinię</span></button>
+                <p class="form-status" id="feedback-status" role="status"></p>
+              </form>
+              <form id="bug-form" class="form" novalidate hidden>
+                <label class="field">
+                  <span data-i18n="help.form.category">Kategoria</span>
+                  <select id="bug-category" name="category">
+                    <option value="bug" data-i18n="help.categories.bug">Błąd</option>
+                    <option value="performance" data-i18n="help.categories.performance">Wydajność</option>
+                    <option value="interface" data-i18n="help.categories.interface">Interfejs</option>
+                    <option value="suggestion" data-i18n="help.categories.suggestion">Sugestia</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="help.bug.messageLabel">Opis błędu</span>
+                  <textarea id="bug-message" name="message" rows="4" minlength="10" maxlength="4000" required></textarea>
+                  <small data-i18n="help.bug.messageHint">Napisz, co się stało i jaki komunikat widzisz.</small>
+                </label>
+                <label class="field">
+                  <span data-i18n="help.bug.actionsLabel">Kroki do odtworzenia błędu</span>
+                  <textarea id="bug-actions" name="actions" rows="3" maxlength="2000"></textarea>
+                  <small data-i18n="help.bug.actionsHint">Np. 1. Uruchom grę. 2. Kliknij rebirth. 3. Gra się zamyka.</small>
+                </label>
+                <label class="field">
+                  <span><span data-i18n="help.form.name">Nick / handle (opcjonalnie)</span></span>
+                  <input id="bug-name" name="name" type="text" maxlength="24" autocomplete="off">
+                </label>
+                <button class="btn btn-gold form-submit" type="submit"><span data-i18n="help.form.sendBug">Wyślij zgłoszenie</span></button>
+                <p class="form-status" id="bug-status" role="status"></p>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section download-section" id="download">
+        <div class="container">
+          <div class="download-card reveal">
+            <div class="download-copy">
+              <p class="eyebrow" data-i18n="download.eyebrow">05 / Pobieranie</p>
+              <h2 data-i18n="download.title">Zanurz się w Aurumfall</h2>
+              <p data-i18n="download.subtitle">Darmowy kosmiczny clicker na Windows. Pobierz najnowszą wersję z oficjalnego GitHub Releases.</p>
+              <div class="download-badges">
+                <span class="pill pill-gold" id="download-version" data-i18n="download.version" data-version="2.9.9">Aktualna wersja: 2.9.9</span>
+                <span class="pill" data-i18n="download.platform">Platforma: Windows 10 / 11 (64-bit)</span>
+              </div>
+              <a class="btn btn-gold btn-xl" href="https://github.com/Trzepak48/aurumfall/releases/latest" target="_blank" rel="noopener">
+                <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg>
+                <span data-i18n="download.button">Pobierz grę</span>
+              </a>
+              <p class="download-files" data-i18n="download.files">W wydaniu: Aurumfall.zip, Aurumfall.exe, version.json</p>
+              <p class="download-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span data-i18n="download.note">Nie pobieraj gry z nieoficjalnych stron.</span></p>
+            </div>
+            <div class="download-steps">
+              <div class="download-step"><span class="step-num">01</span><div><h3 data-i18n="download.step1.title">Pobierz</h3><p data-i18n="download.step1.desc">Kliknij przycisk i przejdź do najnowszego wydania na GitHubie.</p></div></div>
+              <div class="download-step"><span class="step-num">02</span><div><h3 data-i18n="download.step2.title">Wypakuj</h3><p data-i18n="download.step2.desc">Rozpakuj archiwum ZIP w wybranym folderze.</p></div></div>
+              <div class="download-step"><span class="step-num">03</span><div><h3 data-i18n="download.step3.title">Graj</h3><p data-i18n="download.step3.desc">Uruchom Aurumfall.exe. Postęp zapisuje się lokalnie, a konto możesz połączyć z serwerem.</p></div></div>
+              <div class="download-emblem"><img src="./assets/img/logo.png" alt="" width="120" height="120" loading="lazy"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="profile-page" class="subpage" hidden></div>
+    <div id="dashboard-page" class="subpage" hidden></div>
+    <div id="legal-page" class="subpage" hidden></div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#home" aria-label="Aurumfall — home">
+          <span class="brand-mark"><img src="./assets/img/logo.png" alt="" width="40" height="40" loading="lazy"></span>
+          <span class="brand-text">AURUMFALL</span>
+        </a>
+        <p data-i18n="footer.desc">Kosmiczny clicker o budowaniu imperium, rebirthcie i podróży przez jedenaście światów.</p>
+        <p class="footer-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"></use></svg><span data-i18n="footer.legalNote">Strona korzysta z istniejącego API kont Aurumfall. Nie używa ciasteczek reklamowych ani śledzących.</span></p>
+      </div>
+      <div class="footer-column">
+        <h3 data-i18n="footer.game">Gra</h3>
+        <a href="#gameplay" data-i18n="nav.gameplay">Rozgrywka</a>
+        <a href="#worlds" data-i18n="stat.worlds">Światy</a>
+        <a href="#leaderboard" data-i18n="nav.leaderboard">Ranking</a>
+        <a href="#updates" data-i18n="nav.updates">Aktualności</a>
+        <a href="#download" data-i18n="nav.download">Pobierz grę</a>
+      </div>
+      <div class="footer-column">
+        <h3 data-i18n="footer.community">Społeczność</h3>
+        <a href="https://discord.gg/j5yNeBjNDJ" target="_blank" rel="noopener">Discord</a>
+        <a href="https://www.tiktok.com/@aurumfall" target="_blank" rel="noopener">TikTok</a>
+        <a href="https://github.com/Trzepak48/aurumfall" target="_blank" rel="noopener">GitHub</a>
+        <a href="#stats" data-i18n="nav.stats">Statystyki</a>
+      </div>
+      <div class="footer-column">
+        <h3 data-i18n="footer.help">Pomoc</h3>
+        <a href="#faq" data-i18n="nav.faq">FAQ</a>
+        <a href="#contact" data-i18n="help.contact.title">Napisz do nas</a>
+        <a href="#/privacy" data-i18n="footer.privacy">Polityka prywatności</a>
+        <a href="#/terms" data-i18n="footer.terms">Regulamin</a>
+        <a href="https://github.com/Trzepak48/aurumfall/blob/main/CREDITS.md" target="_blank" rel="noopener" data-i18n="footer.credits">Kredyty i podziękowania</a>
+        <p class="footer-contact"><span data-i18n="footer.contact">Kontakt przez Discord lub GitHub Issues</span></p>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <p id="footer-rights"></p>
+      <p class="footer-credits" data-i18n="footer.creditsText">Tekstury planet w scenie 3D pochodzą z Solar System Scope (CC BY 4.0), opracowane na danych NASA. Logo i grafiki gry należą do Aurumfall.</p>
+      <button class="back-top" id="back-top" type="button">
+        <svg class="icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
+        <span data-i18n="footer.backTop">Powrót na górę</span>
+      </button>
+    </div>
+  </footer>
+
+  <div class="sound-widget" id="sound-widget">
+    <div class="sound-buttons">
+      <button class="sound-toggle" id="sound-toggle" type="button" aria-label="Włącz lub wyłącz dźwięk" data-i18n-aria-label="sound.aria" aria-pressed="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-mute" id="sound-icon-use"></use></svg>
+        <span id="sound-label" data-i18n="sound.off">DŹWIĘK: WYŁ.</span>
+      </button>
+      <button class="sound-settings-btn" id="sound-panel-btn" type="button" aria-label="Ustawienia dźwięku" data-i18n-aria-label="sound.settings" aria-expanded="false">
+        <svg class="icon" aria-hidden="true"><use href="#i-volume"></use></svg>
+      </button>
+    </div>
+    <div class="sound-panel" id="sound-panel" hidden>
+      <label for="sound-volume"><span data-i18n="sound.volume">Głośność</span><output id="sound-volume-value">60%</output></label>
+      <input id="sound-volume" type="range" min="0" max="100" value="60" step="1">
+      <p data-i18n="sound.hint">Dźwięk jest domyślnie wyłączony. Włącz go przyciskiem.</p>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
