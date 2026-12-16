@@ -5,7 +5,7 @@ export const RELEASES_URL = "https://github.com/Trzepak48/aurumfall/releases";
 export const RELEASES_API = "https://api.github.com/repos/Trzepak48/aurumfall/releases?per_page=8";
 export const DISCORD_URL = "https://discord.gg/j5yNeBjNDJ";
 export const TIKTOK_URL = "https://www.tiktok.com/@aurumfall";
-export const FALLBACK_VERSION = "2.9.10";
+export const FALLBACK_VERSION = "3.0.0";
 
 export const WORLDS = [
   {
@@ -59,9 +59,79 @@ export const WORLDS = [
     desc: { pl: "Monety z mgły i wspomnień.", en: "Coins made of mist and memories." },
   },
   {
-    id: "aurum", mult: 160, cost: 3_000_000_000_000_000_000_000_000, rebirths: 22, featured: true,
+    id: "aurum", mult: 160, cost: 3_000_000_000_000_000_000_000_000, rebirths: 22,
     name: { pl: "Aurumfall", en: "Aurumfall" },
-    desc: { pl: "Ostatni świat — tu spada samo złoto.", en: "The last world — pure gold falls here." },
+    desc: { pl: "Koniec znanej mapy — tu spada samo złoto.", en: "The end of the known map — pure gold falls here." },
+  },
+  {
+    id: "venus", mult: 220, cost: 1.2e28, rebirths: 25,
+    name: { pl: "Wenus", en: "Venus" },
+    desc: { pl: "Gorące chmury kwasu siarkowego.", en: "Hot clouds of sulfuric acid." },
+  },
+  {
+    id: "jupiter", mult: 300, cost: 5e31, rebirths: 27, featured: true,
+    name: { pl: "Jowisz", en: "Jupiter" },
+    desc: { pl: "Wielka czerwona plama i huragany.", en: "The Great Red Spot and hurricanes." },
+  },
+  {
+    id: "mercury", mult: 410, cost: 2.5e35, rebirths: 29,
+    name: { pl: "Merkury", en: "Mercury" },
+    desc: { pl: "Kratery bez powietrza.", en: "Craters with no air." },
+  },
+  {
+    id: "uranus", mult: 560, cost: 1.5e39, rebirths: 31,
+    name: { pl: "Uran", en: "Uranus" },
+    desc: { pl: "Lodowy olbrzym leżący na boku.", en: "An ice giant lying on its side." },
+  },
+  {
+    id: "neptune", mult: 760, cost: 1e40, rebirths: 33,
+    name: { pl: "Neptun", en: "Neptune" },
+    desc: { pl: "Najszybsze wiatry w układzie.", en: "The fastest winds in the system." },
+  },
+  {
+    id: "pluto", mult: 1020, cost: 8e40, rebirths: 35,
+    name: { pl: "Pluton", en: "Pluto" },
+    desc: { pl: "Mały, lodowy i zapomniany.", en: "Small, icy and forgotten." },
+  },
+  {
+    id: "pulsar", mult: 1380, cost: 7e41, rebirths: 37,
+    name: { pl: "Pulsar", en: "Pulsar" },
+    desc: { pl: "Obracająca się latarnia światła.", en: "A spinning lighthouse of light." },
+  },
+  {
+    id: "supernova", mult: 1860, cost: 8e42, rebirths: 39, featured: true,
+    name: { pl: "Supernowa", en: "Supernova" },
+    desc: { pl: "Ostatni błysk przed ciszą.", en: "The final flash before silence." },
+  },
+  {
+    id: "blackstar", mult: 2500, cost: 1e44, rebirths: 41,
+    name: { pl: "Czarna Gwiazda", en: "Black Star" },
+    desc: { pl: "Gwiazda, której nie widać.", en: "A star you cannot see." },
+  },
+  {
+    id: "timedim", mult: 3350, cost: 1.5e45, rebirths: 43,
+    name: { pl: "Wymiar Czasu", en: "Time Dimension" },
+    desc: { pl: "Tu czas płynie do tyłu.", en: "Here time flows backwards." },
+  },
+  {
+    id: "lightdim", mult: 4500, cost: 2.5e46, rebirths: 45,
+    name: { pl: "Wymiar Światła", en: "Light Dimension" },
+    desc: { pl: "Czysta prędkość światła.", en: "Pure speed of light." },
+  },
+  {
+    id: "darkdim", mult: 6000, cost: 5e47, rebirths: 47,
+    name: { pl: "Wymiar Ciemności", en: "Dark Dimension" },
+    desc: { pl: "Ciemność, która myśli.", en: "Darkness that thinks." },
+  },
+  {
+    id: "forgotten", mult: 8000, cost: 1.2e49, rebirths: 49,
+    name: { pl: "Zapomniany Wymiar", en: "Forgotten Dimension" },
+    desc: { pl: "Świat, który ktoś wymazał.", en: "A world somebody erased." },
+  },
+  {
+    id: "infinity", mult: 10800, cost: 3e50, rebirths: 51, featured: true,
+    name: { pl: "Nieskończoność", en: "Infinity" },
+    desc: { pl: "Krawędź wszystkiego.", en: "The edge of everything." },
   },
 ];
 
@@ -88,6 +158,47 @@ export const ACHIEVEMENTS = [
   { id: "worlds_6", rarity: "rare", name: { pl: "Dalsze horyzonty", en: "Further horizons" }, desc: { pl: "Kup 6 światów", en: "Buy 6 worlds" } },
   { id: "worlds_5", rarity: "mythic", name: { pl: "Zdobywca światów", en: "World conqueror" }, desc: { pl: "Kup wszystkie światy", en: "Buy every world" } },
   { id: "quests_10", rarity: "rare", name: { pl: "Łowca questów", en: "Quest hunter" }, desc: { pl: "Ukończ 10 questów", en: "Complete 10 quests" } },
+  { id: "clicks_50k", rarity: "common", name: { pl: "Niezmordowany", en: "Unstoppable" }, desc: { pl: "50 tys. kliknięć", en: "50k clicks" } },
+  { id: "clicks_250k", rarity: "rare", name: { pl: "Legenda kliku", en: "Click legend" }, desc: { pl: "250 tys. kliknięć", en: "250k clicks" } },
+  { id: "earn_100t", rarity: "rare", name: { pl: "Trylioner", en: "Trillionaire" }, desc: { pl: "Zarób 100 bln monet łącznie", en: "Earn 100T coins in total" } },
+  { id: "earn_10q", rarity: "mythic", name: { pl: "Władca liczb", en: "Number lord" }, desc: { pl: "Zarób 10 trilionów monet łącznie", en: "Earn 10Q coins in total" } },
+  { id: "run_10b", rarity: "common", name: { pl: "Złota fala", en: "Golden wave" }, desc: { pl: "Zarób 10 mld w jednym życiu", en: "Earn 10B in one life" } },
+  { id: "run_10t", rarity: "mythic", name: { pl: "Kometa", en: "Comet" }, desc: { pl: "Zarób 10 bln w jednym życiu", en: "Earn 10T in one life" } },
+  { id: "buy_300", rarity: "common", name: { pl: "Konglomerat", en: "Conglomerate" }, desc: { pl: "Kup 300 ulepszeń", en: "Buy 300 upgrades" } },
+  { id: "buy_600", rarity: "rare", name: { pl: "Korporacja", en: "Corporation" }, desc: { pl: "Kup 600 ulepszeń", en: "Buy 600 upgrades" } },
+  { id: "cps_1t", rarity: "rare", name: { pl: "Silnik kwantowy", en: "Quantum engine" }, desc: { pl: "1 bln monet na sekundę", en: "1T coins per second" } },
+  { id: "cps_100t", rarity: "mythic", name: { pl: "Fala grawitacyjna", en: "Gravity wave" }, desc: { pl: "100 bln monet na sekundę", en: "100T coins per second" } },
+  { id: "boost_10", rarity: "common", name: { pl: "Szałowiec", en: "Frenzy master" }, desc: { pl: "Użyj szału 10 razy", en: "Use the frenzy 10 times" } },
+  { id: "boost_50", rarity: "rare", name: { pl: "Ogień w palcach", en: "Fire in fingers" }, desc: { pl: "Użyj szału 50 razy", en: "Use the frenzy 50 times" } },
+  { id: "golden_10", rarity: "common", name: { pl: "Złoty ślad", en: "Golden trail" }, desc: { pl: "Zbierz 10 złotych monet", en: "Collect 10 golden coins" } },
+  { id: "golden_100", rarity: "rare", name: { pl: "Łowca komet", en: "Comet hunter" }, desc: { pl: "Zbierz 100 złotych monet", en: "Collect 100 golden coins" } },
+  { id: "prestige_10", rarity: "rare", name: { pl: "Dziesięciokrotne życie", en: "Ten lives" }, desc: { pl: "Zdobądź 10 pkt prestiżu łącznie", en: "Reach 10 rebirth points in total" } },
+  { id: "prestige_50", rarity: "mythic", name: { pl: "Feniks", en: "Phoenix" }, desc: { pl: "Zdobądź 50 pkt prestiżu łącznie", en: "Reach 50 rebirth points in total" } },
+  { id: "rebirth_lives_5", rarity: "common", name: { pl: "Pięć żyć", en: "Five lives" }, desc: { pl: "Wykonaj 5 rebirthów", en: "Complete 5 rebirths" } },
+  { id: "rebirth_lives_20", rarity: "mythic", name: { pl: "Stary duszek", en: "Old soul" }, desc: { pl: "Wykonaj 20 rebirthów", en: "Complete 20 rebirths" } },
+  { id: "playtime_1h", rarity: "common", name: { pl: "Pierwsza godzina", en: "First hour" }, desc: { pl: "Graaj przez godzinę", en: "Play for an hour" } },
+  { id: "playtime_10h", rarity: "mythic", name: { pl: "Dedykacja", en: "Dedication" }, desc: { pl: "Graaj przez 10 godzin", en: "Play for 10 hours" } },
+  { id: "streak_3", rarity: "common", name: { pl: "Rutyna", en: "Routine" }, desc: { pl: "3 dni nagrody dziennej z rzędu", en: "3-day daily streak" } },
+  { id: "streak_30", rarity: "mythic", name: { pl: "Miesiąc z Aurumfall", en: "A month in Aurumfall" }, desc: { pl: "30 dni nagrody dziennej z rzędu", en: "30-day daily streak" } },
+  { id: "gems_100", rarity: "common", name: { pl: "Kolekcjoner gemów", en: "Gem collector" }, desc: { pl: "Miej 100 gemów", en: "Have 100 gems" } },
+  { id: "gems_1000", rarity: "mythic", name: { pl: "Skarbiec", en: "Treasure vault" }, desc: { pl: "Miej 1000 gemów", en: "Have 1000 gems" } },
+  { id: "levels_100", rarity: "common", name: { pl: "Weteran inwestycji", en: "Investment veteran" }, desc: { pl: "Suma poziomów ulepszeń: 100", en: "Total upgrade levels: 100" } },
+  { id: "levels_500", rarity: "mythic", name: { pl: "Deweloper", en: "Developer" }, desc: { pl: "Suma poziomów ulepszeń: 500", en: "Total upgrade levels: 500" } },
+  { id: "worlds_10", rarity: "common", name: { pl: "Odkrywca Wenus", en: "Venus explorer" }, desc: { pl: "Kup 12 światów", en: "Buy 12 worlds" } },
+  { id: "worlds_15", rarity: "rare", name: { pl: "Gwiezdny podróżnik", en: "Star traveller" }, desc: { pl: "Kup 15 światów", en: "Buy 15 worlds" } },
+  { id: "worlds_20", rarity: "rare", name: { pl: "Bywalec wymiarów", en: "Dimension regular" }, desc: { pl: "Kup 20 światów", en: "Buy 20 worlds" } },
+  { id: "worlds_25", rarity: "mythic", name: { pl: "Władca nieskończoności", en: "Lord of infinity" }, desc: { pl: "Kup wszystkie światy", en: "Buy every world" } },
+  { id: "venus", rarity: "common", name: { pl: "Gorący debiut", en: "Hot debut" }, desc: { pl: "Kup Wenus", en: "Buy Venus" } },
+  { id: "neptune", rarity: "common", name: { pl: "Niebieska głębia", en: "Blue deep" }, desc: { pl: "Kup Neptuna", en: "Buy Neptune" } },
+  { id: "pulsar", rarity: "common", name: { pl: "Cichy rachunek", en: "Silent reckoning" }, desc: { pl: "Kup Pulsar", en: "Buy the Pulsar" } },
+  { id: "blackstar", rarity: "common", name: { pl: "Zimny ogień", en: "Cold fire" }, desc: { pl: "Kup Czarną Gwiazdę", en: "Buy the Black Star" } },
+  { id: "timedim", rarity: "common", name: { pl: "Wczoraj jutra", en: "Yesterday of tomorrow" }, desc: { pl: "Kup Wymiar Czasu", en: "Buy the Time Dimension" } },
+  { id: "infinity", rarity: "common", name: { pl: "Krawędź wszystkiego", en: "Edge of everything" }, desc: { pl: "Kup Nieskończoność", en: "Buy Infinity" } },
+  { id: "quests_25", rarity: "rare", name: { pl: "Archiwista", en: "Archivist" }, desc: { pl: "Ukończ 25 questów", en: "Complete 25 quests" } },
+  { id: "quests_all", rarity: "mythic", name: { pl: "Kronikarz", en: "Chronicler" }, desc: { pl: "Ukończ wszystkie questy", en: "Complete every quest" } },
+  { id: "ach_40", rarity: "rare", name: { pl: "Wytrwałość", en: "Persistence" }, desc: { pl: "Odblokuj 40 osiągnięć", en: "Unlock 40 achievements" } },
+  { id: "ach_60", rarity: "mythic", name: { pl: "Legenda Aurumfall", en: "Aurumfall legend" }, desc: { pl: "Odblokuj 60 osiągnięć", en: "Unlock 60 achievements" } },
+  { id: "cosmic_first", rarity: "common", name: { pl: "Pierwszy kontakt", en: "First contact" }, desc: { pl: "Znajdź pierwszą anomalię w Kosmosie", en: "Find the first Cosmos anomaly" } },
 ];
 
 export const GALLERY = [
@@ -114,6 +225,9 @@ export const MECHANICS = [
   { key: "daily", icon: "calendar" },
   { key: "cosmetics", icon: "sparkle" },
   { key: "cosmos", icon: "orbit" },
+  { key: "combo", icon: "bolt" },
+  { key: "expeditions", icon: "planet" },
+  { key: "anomalies", icon: "star" },
 ];
 
 export const BADGES = ["owner", "creator", "og", "partner", "beta"];

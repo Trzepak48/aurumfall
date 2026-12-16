@@ -7,6 +7,10 @@ const WORLD_COLORS = {
   earth: "#4b8fd0", moon: "#cfd8ea", mars: "#e2703a", saturn: "#e8c58e",
   galaxy: "#b28cff", nebula: "#61d8c4", quasar: "#8fb6ff", void: "#7ff0a8",
   singularity: "#ffd479", dream: "#b9a7ff", aurum: "#f5c542",
+  venus: "#f0c986", jupiter: "#e8b98a", mercury: "#c9c2b8", uranus: "#8fe3e0",
+  neptune: "#6a8cff", pluto: "#d8c9b0", pulsar: "#ffe08a", supernova: "#ff9a5c",
+  blackstar: "#8a7cff", timedim: "#7fd0ff", lightdim: "#ffffff",
+  darkdim: "#9a7aff", forgotten: "#9a8aaa", infinity: "#f4c95d",
 };
 
 export function worldName(id) {
@@ -46,6 +50,33 @@ function renderMechanics() {
   `).join("");
 }
 
+function worldCategory(id) {
+  const index = WORLDS.findIndex((item) => item.id === id);
+  if (index < 0 || index < 11) return "classic";
+  if (index >= 11 && index <= 16) return "planets";
+  return "beyond";
+}
+
+function applyWorldFilter() {
+  const root = document.getElementById("worlds-grid");
+  if (!root) return;
+  const query = (document.getElementById("worlds-search")?.value || "").trim().toLowerCase();
+  const active = document.querySelector(".worlds-filters .chip-btn.is-active");
+  const filter = active ? active.dataset.worldFilter : "all";
+  let shown = 0;
+  root.querySelectorAll(".world-card").forEach((card) => {
+    const id = card.dataset.worldId || "";
+    const name = (card.dataset.worldName || "").toLowerCase();
+    const okFilter = filter === "all" || worldCategory(id) === filter;
+    const okQuery = !query || name.includes(query);
+    const visible = okFilter && okQuery;
+    card.hidden = !visible;
+    if (visible) shown += 1;
+  });
+  const empty = document.getElementById("worlds-empty");
+  if (empty) empty.hidden = shown > 0;
+}
+
 function renderWorlds() {
   const root = document.getElementById("worlds-grid");
   if (!root) return;
@@ -59,8 +90,9 @@ function renderWorlds() {
       ? `<span class="world-featured-tag">${escapeHtml(t("worlds.featured"))}</span>`
       : "";
     const aurumClass = world.id === "aurum" ? " is-aurum" : "";
+    const plainName = `${pick(world.name)} ${world.name.en} ${world.name.pl}`;
     return `
-      <article class="world-card reveal${world.featured || world.id === "aurum" ? " is-featured" : ""}${aurumClass}" style="--world-color:${color}">
+      <article class="world-card reveal${world.featured || world.id === "aurum" ? " is-featured" : ""}${aurumClass}" data-world-id="${world.id}" data-world-name="${escapeHtml(plainName)}" style="--world-color:${color}">
         <span class="world-index">${String(index + 1).padStart(2, "0")}</span>
         <div class="world-art">
           <img src="./assets/img/planet_${world.id}.png" alt="${escapeHtml(pick(world.name))}" loading="lazy" decoding="async" width="800" height="800">
@@ -76,6 +108,21 @@ function renderWorlds() {
       </article>
     `;
   }).join("");
+  const search = document.getElementById("worlds-search");
+  if (search && !search.dataset.bound) {
+    search.dataset.bound = "1";
+    search.addEventListener("input", applyWorldFilter);
+    document.querySelectorAll(".worlds-filters .chip-btn").forEach((button) => {
+      button.addEventListener("click", () => {
+        document.querySelectorAll(".worlds-filters .chip-btn").forEach((item) => {
+          item.classList.toggle("is-active", item === button);
+          item.setAttribute("aria-pressed", item === button ? "true" : "false");
+        });
+        applyWorldFilter();
+      });
+    });
+  }
+  applyWorldFilter();
 }
 
 function renderFaq() {

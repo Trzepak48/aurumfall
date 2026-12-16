@@ -132,7 +132,7 @@
           <ul class="hero-meta reveal">
             <li><span class="meta-dot"></span><span data-i18n="hero.meta.windows">Windows 10 / 11</span></li>
             <li><span class="meta-dot"></span><span data-i18n="hero.meta.free">Za darmo</span></li>
-            <li><span class="meta-dot"></span><span data-i18n="hero.meta.version" data-version-label>Wersja 2.9.10</span></li>
+            <li><span class="meta-dot"></span><span data-i18n="hero.meta.version" data-version-label>Wersja 3.0.0</span></li>
           </ul>
         </div>
         <a class="hero-scroll" href="#gameplay">
@@ -170,9 +170,9 @@
                 </button>
               </div>
               <div class="trailer-stats">
-                <div><strong>11</strong><span data-i18n="stat.worlds">Światy</span></div>
-                <div><strong>23</strong><span data-i18n="mech.upgrades.name">Ulepszenia</span></div>
-                <div><strong>22</strong><span data-i18n="stat.achievements">Osiągnięcia</span></div>
+                <div><strong>25</strong><span data-i18n="stat.worlds">Światy</span></div>
+                <div><strong>48</strong><span data-i18n="mech.upgrades.name">Ulepszenia</span></div>
+                <div><strong>63</strong><span data-i18n="stat.achievements">Osiągnięcia</span></div>
               </div>
             </div>
           </div>
@@ -200,11 +200,24 @@
           <div class="worlds-block" id="worlds">
             <div class="block-heading reveal">
               <div>
-                <h3 data-i18n="gameplay.worlds.title">Jedenaście światów</h3>
+                <h3 data-i18n="gameplay.worlds.title">25 światów</h3>
                 <p data-i18n="gameplay.worlds.desc">Każdy świat daje większy mnożnik dochodu. Odblokujesz go monetami i punktami rebirthu.</p>
               </div>
             </div>
+            <div class="worlds-toolbar">
+              <label class="search-box" for="worlds-search">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+                <input id="worlds-search" type="search" autocomplete="off" data-i18n-placeholder="worlds.search" placeholder="Szukaj świata...">
+              </label>
+              <div class="worlds-filters" role="group" aria-label="Filtry światów">
+                <button class="chip-btn is-active" type="button" data-world-filter="all" data-i18n="worlds.filterAll">Wszystkie</button>
+                <button class="chip-btn" type="button" data-world-filter="classic" data-i18n="worlds.filterClassic">Znane</button>
+                <button class="chip-btn" type="button" data-world-filter="planets" data-i18n="worlds.filterPlanets">Planety</button>
+                <button class="chip-btn" type="button" data-world-filter="beyond" data-i18n="worlds.filterBeyond">Wymiary</button>
+              </div>
+            </div>
             <div class="worlds-grid" id="worlds-grid"></div>
+            <p class="worlds-empty" id="worlds-empty" hidden data-i18n="worlds.empty">Brak światów dla tego filtra.</p>
           </div>
         </div>
       </section>
@@ -440,7 +453,7 @@
               <h2 data-i18n="download.title">Zanurz się w Aurumfall</h2>
               <p data-i18n="download.subtitle">Darmowy kosmiczny clicker na Windows. Pobierz najnowszy instalator z oficjalnego GitHub Releases.</p>
               <div class="download-badges">
-                <span class="pill pill-gold" id="download-version" data-i18n="download.version" data-version="2.9.10">Aktualna wersja: 2.9.10</span>
+                <span class="pill pill-gold" id="download-version" data-i18n="download.version" data-version="3.0.0">Aktualna wersja: 3.0.0</span>
                 <span class="pill" data-i18n="download.platform">Platforma: Windows 10 / 11 (64-bit)</span>
               </div>
               <a class="btn btn-gold btn-xl" href="https://github.com/Trzepak48/aurumfall/releases/latest/download/Aurumfall-Setup.exe">

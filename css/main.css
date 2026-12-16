@@ -643,6 +643,24 @@ svg { display: block; }
 .mechanic-card p { margin: 0; color: var(--muted); font-size: 0.88rem; line-height: 1.65; }
 
 .worlds-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+.worlds-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 20px; }
+.worlds-toolbar .search-box { width: min(320px, 100%); }
+.worlds-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-btn {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: border-color 0.2s, color 0.2s, background 0.2s;
+}
+.chip-btn:hover { border-color: var(--line-gold); color: var(--text); }
+.chip-btn.is-active { border-color: var(--line-gold); background: var(--gold-dim); color: var(--gold-bright); }
+.worlds-empty { margin: 18px 0 0; color: var(--muted); font-size: 0.9rem; text-align: center; }
+.world-card[hidden] { display: none; }
 .world-card {
   position: relative;
   padding: 20px;
