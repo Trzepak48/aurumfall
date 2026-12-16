@@ -5,7 +5,7 @@ export const RELEASES_URL = "https://github.com/Trzepak48/aurumfall/releases";
 export const RELEASES_API = "https://api.github.com/repos/Trzepak48/aurumfall/releases?per_page=8";
 export const DISCORD_URL = "https://discord.gg/j5yNeBjNDJ";
 export const TIKTOK_URL = "https://www.tiktok.com/@aurumfall";
-export const FALLBACK_VERSION = "2.9.9";
+export const FALLBACK_VERSION = "2.9.10";
 
 export const WORLDS = [
   {
