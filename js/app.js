@@ -9,6 +9,7 @@ import {
 } from "./sections.js";
 import { initStats, initUpdates, rerenderStats, rerenderUpdates } from "./stats-updates.js";
 import { renderLegalPage, renderProfilePage } from "./pages.js";
+import { renderAcademyPage } from "./academy.js";
 import { renderDashboardPage } from "./dashboard.js";
 import { initAuth, updateAccountUI } from "./auth.js";
 import { createSound } from "./audio.js";
@@ -186,7 +187,7 @@ function initHero() {
 /* ---------------- Router ---------------- */
 
 function hideSubpages() {
-  ["profile-page", "dashboard-page", "legal-page"].forEach((id) => {
+  ["profile-page", "dashboard-page", "legal-page", "academy-page"].forEach((id) => {
     const node = document.getElementById(id);
     if (node) node.hidden = true;
   });
@@ -215,7 +216,19 @@ async function renderRoute() {
   const profilePage = document.getElementById("profile-page");
   const dashboardPage = document.getElementById("dashboard-page");
   const legalPage = document.getElementById("legal-page");
+  const academyPage = document.getElementById("academy-page");
 
+  if (raw === "#/academy") {
+    document.body.classList.add("is-subpage");
+    showSubpage("academy-page");
+    window.scrollTo(0, 0);
+    if (window.__aurumfallUpdateScroll) window.__aurumfallUpdateScroll();
+    if (academyPage) {
+      renderAcademyPage(academyPage);
+      refreshReveal(academyPage);
+    }
+    return;
+  }
   if (raw.startsWith("#/player/")) {
     document.body.classList.add("is-subpage");
     showSubpage("profile-page");

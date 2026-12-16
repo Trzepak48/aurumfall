@@ -1,6 +1,7 @@
 export default {
   "nav.home": "Home",
   "nav.gameplay": "Gameplay",
+  "nav.academy": "Cosmos Academy",
   "nav.leaderboard": "Leaderboard",
   "nav.updates": "Updates",
   "nav.faq": "FAQ",

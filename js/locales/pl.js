@@ -1,6 +1,7 @@
 export default {
   "nav.home": "Główna",
   "nav.gameplay": "Rozgrywka",
+  "nav.academy": "Cosmos Academy",
   "nav.leaderboard": "Ranking",
   "nav.updates": "Aktualności",
   "nav.faq": "Pomoc",
