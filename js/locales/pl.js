@@ -46,7 +46,7 @@ export default {
 
   "gameplay.eyebrow": "01 / Rozgrywka",
   "gameplay.title": "Od jednego kliknięcia do własnego wszechświata",
-  "gameplay.subtitle": "Poznaj prawdziwe mechaniki Aurumfall: klikaj, rozwijaj imperium, wracaj silniejszy i podróżuj przez jedenaście światów.",
+  "gameplay.subtitle": "Poznaj prawdziwe mechaniki Aurumfall: klikaj, rozwijaj imperium, wracaj silniejszy i podróżuj przez 25 światów.",
   "gameplay.trailer.title": "Zobacz Aurumfall w akcji",
   "gameplay.trailer.desc": "Oficjalny trailer gry.",
   "gameplay.trailer.play": "Odtwórz trailer",
@@ -451,7 +451,7 @@ export default {
   "sound.settings": "Ustawienia dźwięku",
   "sound.hint": "Dźwięk jest domyślnie wyłączony. Włącz go przyciskiem.",
 
-  "footer.desc": "Kosmiczny clicker o budowaniu imperium, rebirthcie i podróży przez jedenaście światów.",
+  "footer.desc": "Kosmiczny clicker o budowaniu imperium, rebirthcie i podróży przez 25 światów.",
   "footer.game": "Gra",
   "footer.community": "Społeczność",
   "footer.github": "Wydania na GitHub",

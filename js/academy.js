@@ -247,8 +247,8 @@ const PARAMS = [
       "You pick the origin from the world list. An empty field is stored as “none”, that is no origin.",
     ),
     range: L(
-      "Identyfikator jednego z jedenastu światów albo „none”.",
-      "The identifier of one of the eleven worlds, or “none”.",
+      "Identyfikator jednego z 25 światów albo „none”.",
+      "The identifier of one of the 25 worlds, or “none”.",
     ),
     limits: L(
       "Nieznany świat jest zamieniany na „none” przy dodaniu impulsu.",
