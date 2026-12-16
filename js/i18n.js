@@ -124,11 +124,10 @@ export function fmtNumber(value) {
       return `${sign}${text} ${suffix}`;
     }
   }
-  const last = units[units.length - 1];
-  const scaled = absolute / last[0];
-  let text = scaled.toFixed(2).replace(/\.00$/, "");
-  if (currentLang === "pl") text = text.replace(".", ",");
-  return `${sign}${text} ${last[1]}`;
+  let [mantissa, exponent] = absolute.toExponential(2).split("e");
+  mantissa = mantissa.replace(/\.?0+$/, "");
+  if (currentLang === "pl") mantissa = mantissa.replace(".", ",");
+  return `${sign}${mantissa}e${Number(exponent)}`;
 }
 
 export function fmtPlaytime(seconds) {

@@ -383,7 +383,7 @@ export async function renderDashboardPage(container) {
                 <span class="profile-handle" style="display:block;margin:0 0 4px">@${escapeHtml(handle)}</span>
                 <div class="profile-meta" style="font-size:.72rem">
                   <span>${escapeHtml(t("dashboard.memberSince", { date: formatDate(created) }))}</span>
-                  <span>${escapeHtml(t("dashboard.lastSaved", { date: formatDate(updated, true) }))}</span>
+                  ${updated > 0 ? `<span>${escapeHtml(t("dashboard.lastSaved", { date: formatDate(updated, true) }))}</span>` : ""}
                 </div>
               </div>
             </div>
