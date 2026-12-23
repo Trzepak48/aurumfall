@@ -9,89 +9,89 @@ export const FALLBACK_VERSION = "3.0.0";
 
 export const WORLDS = [
   {
-    id: "earth", mult: 1, cost: 0, rebirths: 0,
-    name: { pl: "Ziemia", en: "Earth" },
-    desc: { pl: "Spokojny start, bez bonusu.", en: "A calm start, no bonus." },
+    id: "mercury", mult: 1, cost: 0, rebirths: 0,
+    name: { pl: "Merkury", en: "Mercury" },
+    desc: { pl: "Spokojny start, bez bonusu. Kratery bez powietrza.", en: "A calm start, no bonus. Craters with no air." },
   },
   {
-    id: "moon", mult: 2, cost: 20_000, rebirths: 0,
-    name: { pl: "Księżyc", en: "Moon" },
-    desc: { pl: "Srebrny pył i niższa grawitacja.", en: "Silver dust and lower gravity." },
-  },
-  {
-    id: "mars", mult: 4, cost: 250_000, rebirths: 0,
-    name: { pl: "Mars", en: "Mars" },
-    desc: { pl: "Rdzawe pustynie i czerwony pył.", en: "Rusty deserts and red dust." },
-  },
-  {
-    id: "saturn", mult: 7, cost: 5_000_000, rebirths: 1, featured: true,
-    name: { pl: "Saturn", en: "Saturn" },
-    desc: { pl: "Pierścienie z lodu i światła.", en: "Rings of ice and light." },
-  },
-  {
-    id: "galaxy", mult: 12, cost: 350_000_000, rebirths: 3,
-    name: { pl: "Galaktyka", en: "Galaxy" },
-    desc: { pl: "Monety krążą jak gwiazdy.", en: "Coins orbit like stars." },
-  },
-  {
-    id: "nebula", mult: 20, cost: 9_000_000_000_000, rebirths: 6,
-    name: { pl: "Mgławica", en: "Nebula" },
-    desc: { pl: "Kolorowe gazy i młode gwiazdy.", en: "Colorful gases and young stars." },
-  },
-  {
-    id: "quasar", mult: 32, cost: 10_000_000_000_000_000, rebirths: 9,
-    name: { pl: "Kwazar", en: "Quasar" },
-    desc: { pl: "Więcej światła niż w całej galaktyce.", en: "More light than a whole galaxy." },
-  },
-  {
-    id: "void", mult: 50, cost: 50_000_000_000_000_000, rebirths: 12, featured: true,
-    name: { pl: "Pustka", en: "Void" },
-    desc: { pl: "Kraniec mapy. Tu monety ważą najwięcej.", en: "The edge of the map. Coins weigh the most here." },
-  },
-  {
-    id: "singularity", mult: 75, cost: 2_000_000_000_000_000_000, rebirths: 15,
-    name: { pl: "Osobliwość", en: "Singularity" },
-    desc: { pl: "Światło nie ma tu dokąd uciec.", en: "Light has nowhere left to run." },
-  },
-  {
-    id: "dream", mult: 110, cost: 8_000_000_000_000_000_000_000, rebirths: 18,
-    name: { pl: "Sen", en: "Dream" },
-    desc: { pl: "Monety z mgły i wspomnień.", en: "Coins made of mist and memories." },
-  },
-  {
-    id: "aurum", mult: 160, cost: 3_000_000_000_000_000_000_000_000, rebirths: 22,
-    name: { pl: "Aurumfall", en: "Aurumfall" },
-    desc: { pl: "Koniec znanej mapy — tu spada samo złoto.", en: "The end of the known map — pure gold falls here." },
-  },
-  {
-    id: "venus", mult: 220, cost: 1.2e28, rebirths: 25,
+    id: "venus", mult: 2, cost: 20000, rebirths: 0,
     name: { pl: "Wenus", en: "Venus" },
     desc: { pl: "Gorące chmury kwasu siarkowego.", en: "Hot clouds of sulfuric acid." },
   },
   {
-    id: "jupiter", mult: 300, cost: 5e31, rebirths: 27, featured: true,
+    id: "earth", mult: 4, cost: 250000, rebirths: 0,
+    name: { pl: "Ziemia", en: "Earth" },
+    desc: { pl: "Błękitna planeta i spokojne oceany. Drugi krok po Merkurym.", en: "A blue planet and calm oceans. The second step after Mercury." },
+  },
+  {
+    id: "moon", mult: 7, cost: 5e6, rebirths: 1,
+    name: { pl: "Księżyc", en: "Moon" },
+    desc: { pl: "Srebrny pył i niższa grawitacja.", en: "Silver dust and lower gravity." },
+  },
+  {
+    id: "mars", mult: 12, cost: 3.5e8, rebirths: 3,
+    name: { pl: "Mars", en: "Mars" },
+    desc: { pl: "Rdzawe pustynie i czerwony pył.", en: "Rusty deserts and red dust." },
+  },
+  {
+    id: "jupiter", mult: 20, cost: 9e12, rebirths: 6, featured: true,
     name: { pl: "Jowisz", en: "Jupiter" },
     desc: { pl: "Wielka czerwona plama i huragany.", en: "The Great Red Spot and hurricanes." },
   },
   {
-    id: "mercury", mult: 410, cost: 2.5e35, rebirths: 29,
-    name: { pl: "Merkury", en: "Mercury" },
-    desc: { pl: "Kratery bez powietrza.", en: "Craters with no air." },
+    id: "saturn", mult: 32, cost: 1e16, rebirths: 9, featured: true,
+    name: { pl: "Saturn", en: "Saturn" },
+    desc: { pl: "Pierścienie z lodu i światła.", en: "Rings of ice and light." },
   },
   {
-    id: "uranus", mult: 560, cost: 1.5e39, rebirths: 31,
+    id: "uranus", mult: 50, cost: 5e16, rebirths: 12,
     name: { pl: "Uran", en: "Uranus" },
     desc: { pl: "Lodowy olbrzym leżący na boku.", en: "An ice giant lying on its side." },
   },
   {
-    id: "neptune", mult: 760, cost: 1e40, rebirths: 33,
+    id: "neptune", mult: 75, cost: 2e18, rebirths: 15,
     name: { pl: "Neptun", en: "Neptune" },
     desc: { pl: "Najszybsze wiatry w układzie.", en: "The fastest winds in the system." },
   },
   {
-    id: "pluto", mult: 1020, cost: 8e40, rebirths: 35,
+    id: "pluto", mult: 110, cost: 8e21, rebirths: 18,
     name: { pl: "Pluton", en: "Pluto" },
     desc: { pl: "Mały, lodowy i zapomniany.", en: "Small, icy and forgotten." },
+  },
+  {
+    id: "galaxy", mult: 160, cost: 3e24, rebirths: 22,
+    name: { pl: "Galaktyka", en: "Galaxy" },
+    desc: { pl: "Monety krążą jak gwiazdy.", en: "Coins orbit like stars." },
+  },
+  {
+    id: "nebula", mult: 220, cost: 1.2e28, rebirths: 25,
+    name: { pl: "Mgławica", en: "Nebula" },
+    desc: { pl: "Kolorowe gazy i młode gwiazdy.", en: "Colorful gases and young stars." },
+  },
+  {
+    id: "quasar", mult: 300, cost: 5e31, rebirths: 27,
+    name: { pl: "Kwazar", en: "Quasar" },
+    desc: { pl: "Więcej światła niż w całej galaktyce.", en: "More light than a whole galaxy." },
+  },
+  {
+    id: "void", mult: 410, cost: 2.5e35, rebirths: 29, featured: true,
+    name: { pl: "Pustka", en: "Void" },
+    desc: { pl: "Kraniec mapy. Tu monety ważą najwięcej.", en: "The edge of the map. Coins weigh the most here." },
+  },
+  {
+    id: "singularity", mult: 560, cost: 1.5e39, rebirths: 31,
+    name: { pl: "Osobliwość", en: "Singularity" },
+    desc: { pl: "Światło nie ma tu dokąd uciec.", en: "Light has nowhere left to run." },
+  },
+  {
+    id: "dream", mult: 760, cost: 1e40, rebirths: 33,
+    name: { pl: "Sen", en: "Dream" },
+    desc: { pl: "Monety z mgły i wspomnień.", en: "Coins made of mist and memories." },
+  },
+  {
+    id: "aurum", mult: 1020, cost: 8e40, rebirths: 35,
+    name: { pl: "Aurumfall", en: "Aurumfall" },
+    desc: { pl: "Koniec znanej mapy — tu spada samo złoto.", en: "The end of the known map — pure gold falls here." },
   },
   {
     id: "pulsar", mult: 1380, cost: 7e41, rebirths: 37,

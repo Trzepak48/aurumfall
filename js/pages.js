@@ -87,7 +87,7 @@ export async function renderProfilePage(rawHandle, container) {
   const achievedCount = Array.isArray(profile.achievement_ids)
     ? unlockedIds.length
     : Math.max(0, Number(stats.achievements) || 0);
-  const unlockedWorlds = Array.isArray(profile.worlds) && profile.worlds.length ? profile.worlds : ["earth"];
+  const unlockedWorlds = Array.isArray(profile.worlds) && profile.worlds.length ? profile.worlds : ["mercury"];
   const badges = Array.isArray(profile.badges) ? profile.badges : [];
   const display = String(profile.display || profile.name || handle).slice(0, 60);
   const account = getAccount();

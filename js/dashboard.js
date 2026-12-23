@@ -315,7 +315,7 @@ export async function renderDashboardPage(container) {
     ? save.worlds
     : Array.isArray(profile && profile.worlds)
       ? profile.worlds
-      : ["earth"];
+      : ["mercury"];
   const currentWorld = save && typeof save.world_id === "string" ? save.world_id : "";
   const display = String(account.display || (profile && profile.display) || saveResponse.name || handle);
   const badges = profile && Array.isArray(profile.badges) ? profile.badges : [];
