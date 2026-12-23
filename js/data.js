@@ -1,6 +1,6 @@
 export const SITE_URL = "https://trzepak48.github.io/aurumfall/";
 export const API_BASE = "https://klikacz-monet-konta-lp5gcm.freebuff.site";
-export const DOWNLOAD_URL = "https://github.com/Trzepak48/aurumfall/releases/latest/download/Aurumfall-Setup.exe";
+export const DOWNLOAD_URL = "https://github.com/Trzepak48/aurumfall/releases/download/beta/Aurumfall-Setup.exe";
 export const RELEASES_URL = "https://github.com/Trzepak48/aurumfall/releases";
 export const RELEASES_API = "https://api.github.com/repos/Trzepak48/aurumfall/releases?per_page=8";
 export const DISCORD_URL = "https://discord.gg/j5yNeBjNDJ";

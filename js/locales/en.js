@@ -87,7 +87,7 @@ export default {
   "mech.rebirth.name": "Rebirth",
   "mech.rebirth.desc": "Start again with prestige points. Each point boosts income and helps unlock new worlds.",
   "mech.worlds.name": "Worlds",
-  "mech.worlds.desc": "Travel from Earth through the Solar System to dimensions and Infinity. Each world multiplies income.",
+  "mech.worlds.desc": "Travel from Mercury through the Solar System to dimensions and Infinity. Each world multiplies income.",
   "mech.golden.name": "Golden coins & frenzy",
   "mech.golden.desc": "Catch golden coins and trigger click frenzy. Live events add extra multipliers.",
   "mech.quests.name": "Quests & achievements",

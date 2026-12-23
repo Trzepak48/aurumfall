@@ -338,19 +338,38 @@ function releaseTitle(release, lang, version) {
   return looksEnglish(name) ? name : `Aurumfall ${version}`;
 }
 
+const EN_HEADING = /^#{2,4}\s+(What's new|What's changed|English)/i;
+const PL_HEADING = /^#{2,4}\s+(Co nowego|Zmiany|Polski|Po polsku)/i;
+
+function sectionAfter(lines, start, stopPatterns) {
+  let end = lines.length;
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (stopPatterns.some((pattern) => pattern.test(line)) || /^#{1,4}\s+/.test(line)) {
+      end = index;
+      break;
+    }
+  }
+  return lines.slice(start + 1, end).join("\n").trim();
+}
+
 function pickReleaseBody(body, lang) {
   const text = String(body || "").replace(/\r\n/g, "\n").trim();
   if (!text) return "";
   const lines = text.split("\n");
-  const enHeading = lines.findIndex((line) => /^##\s+(What's new|What's changed|English)/i.test(line.trim()));
-  const plHeading = lines.findIndex((line) => /^##\s+(Co nowego|Zmiany|Polski)/i.test(line.trim()));
+  const enHeading = lines.findIndex((line) => EN_HEADING.test(line.trim()));
+  const plHeading = lines.findIndex((line) => PL_HEADING.test(line.trim()));
   let result = text;
-  if (enHeading > 0) {
-    result = lang === "pl"
-      ? lines.slice(0, enHeading).join("\n").trim()
-      : lines.slice(enHeading + 1).join("\n").trim();
-  } else if (plHeading >= 0 && lang === "pl") {
-    result = lines.slice(plHeading + 1).join("\n").trim();
+  if (enHeading >= 0 || plHeading >= 0) {
+    if (lang === "pl" && plHeading >= 0) {
+      result = sectionAfter(lines, plHeading, [EN_HEADING]);
+    } else if (lang === "en" && enHeading >= 0) {
+      result = sectionAfter(lines, enHeading, [PL_HEADING]);
+    } else if (lang === "pl" && enHeading > 0) {
+      result = lines.slice(0, enHeading).join("\n").trim();
+    } else if (plHeading >= 0) {
+      result = lang === "en" ? "" : lines.slice(0, plHeading).join("\n").trim();
+    }
   } else {
     const parts = text.split(/\n---+\n?/);
     if (parts.length > 1) {
@@ -395,6 +414,24 @@ function safeGithubUrl(value) {
   return typeof value === "string" && value.startsWith("https://github.com/") ? value : RELEASES_URL;
 }
 
+function publishedTime(release) {
+  const value = Date.parse(String((release && release.published_at) || ""));
+  return Number.isFinite(value) ? value : 0;
+}
+
+function releaseVersion(release) {
+  const source = `${(release && release.name) || ""} ${(release && release.tag_name) || ""}`;
+  const match = source.match(/(\d+\.\d+(?:\.\d+)?)/);
+  if (match) return match[1];
+  return String((release && release.tag_name) || FALLBACK_VERSION).replace(/^v/i, "");
+}
+
+function releaseInstallerUrl(release) {
+  const assets = release && Array.isArray(release.assets) ? release.assets : [];
+  const setup = assets.find((asset) => asset && asset.name === "Aurumfall-Setup.exe" && typeof asset.browser_download_url === "string" && asset.browser_download_url.startsWith("https://github.com/"));
+  return setup ? setup.browser_download_url : DOWNLOAD_URL;
+}
+
 function renderReleases() {
   const featured = document.getElementById("featured-release");
   const list = document.getElementById("releases-list");
@@ -412,8 +449,9 @@ function renderReleases() {
     return;
   }
   const lang = getLang();
-  const latest = items[0];
-  const version = String(latest.tag_name || latest.name || FALLBACK_VERSION).replace(/^v/i, "");
+  const sorted = items.slice().sort((a, b) => publishedTime(b) - publishedTime(a));
+  const latest = sorted[0];
+  const version = releaseVersion(latest);
   updateVersionLabels(version);
   const bodyHtml = formatReleaseBody(latest.body, lang);
   featured.innerHTML = `
@@ -425,8 +463,8 @@ function renderReleases() {
         <div class="release-body">${bodyHtml || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}</div>
       </div>
     </div>`;
-  list.innerHTML = items.slice(1).map((release) => {
-    const relVersion = String(release.tag_name || release.name || "").replace(/^v/i, "");
+  list.innerHTML = sorted.slice(1).map((release) => {
+    const relVersion = releaseVersion(release);
     const relBody = formatReleaseBody(release.body, lang);
     const relUrl = safeGithubUrl(release.html_url);
     return `
@@ -438,7 +476,7 @@ function renderReleases() {
         <div class="release-item-body">
           ${relBody || `<p>${escapeHtml(t("updates.notesUnavailable"))}</p>`}
           <div class="release-actions">
-            <a class="btn btn-ghost btn-sm" href="${DOWNLOAD_URL}">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
+            <a class="btn btn-ghost btn-sm" href="${escapeHtml(releaseInstallerUrl(release))}">${icon("download")}<span>${escapeHtml(t("updates.download"))}</span></a>
             <a class="btn btn-ghost btn-sm" href="${escapeHtml(relUrl)}" target="_blank" rel="noopener">${icon("external")}<span>${escapeHtml(t("updates.viewGithub"))}</span></a>
           </div>
         </div>

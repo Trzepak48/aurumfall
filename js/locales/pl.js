@@ -87,7 +87,7 @@ export default {
   "mech.rebirth.name": "Rebirth",
   "mech.rebirth.desc": "Zacznij od nowa z punktami prestiżu. Każdy punkt zwiększa dochód i pomaga zdobywać kolejne światy.",
   "mech.worlds.name": "Światy",
-  "mech.worlds.desc": "Podróżuj od Ziemi przez planety Układu Słonecznego aż po wymiary i Nieskończoność. Każdy świat mnoży dochód.",
+  "mech.worlds.desc": "Podróżuj od Merkurego przez planety Układu Słonecznego aż po wymiary i Nieskończoność. Każdy świat mnoży dochód.",
   "mech.golden.name": "Złote monety i szał",
   "mech.golden.desc": "Łap złote monety i uruchamiaj szał klikania. Aktywne wydarzenia dodają dodatkowe mnożniki.",
   "mech.quests.name": "Questy i osiągnięcia",
